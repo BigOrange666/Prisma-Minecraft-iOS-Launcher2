@@ -209,6 +209,9 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Task439 anchor check scans the latest 40 commit subjects.
+          fetch-depth: 50
 
       - name: Validate Localizable.strings syntax (Task228 gate)
         # 病历：Task191 与 Task228（Task227 引入）两次因值内引号未转义把
