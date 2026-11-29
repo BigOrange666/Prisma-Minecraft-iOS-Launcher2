@@ -642,6 +642,7 @@ static UIColor *ZL2AssetSourceBadgeColor(NSInteger apiSource) {
 // 右侧筛选面板（7.0-UI-16：ZL2 SearchAssetsScreen 右栏真机对齐——
 // 搜索名称 / 游戏版本 / 导入整合包 / 目标平台 / 排序方式）
 @property (nonatomic, strong) UIView *filterPanel;
+@property (nonatomic, strong) UIScrollView *filterPanelScrollView;
 @property (nonatomic, strong) NSLayoutConstraint *panelWidthConstraint;   // 宽态 300
 @property (nonatomic, strong) NSLayoutConstraint *tableToPanelConstraint; // 列表随面板收窄
 @property (nonatomic, strong) ZL2M3SearchBar *nameSearchBar;
@@ -956,12 +957,19 @@ static UIColor *ZL2AssetSourceBadgeColor(NSInteger apiSource) {
     _filterPanel.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_filterPanel];
 
+    _filterPanelScrollView = [[UIScrollView alloc] init];
+    _filterPanelScrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    _filterPanelScrollView.showsVerticalScrollIndicator = YES;
+    _filterPanelScrollView.alwaysBounceVertical = NO;
+    _filterPanelScrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [_filterPanel addSubview:_filterPanelScrollView];
+
     UIStackView *panelStack = [[UIStackView alloc] init];
     panelStack.axis = UILayoutConstraintAxisVertical;
     panelStack.alignment = UIStackViewAlignmentFill;
     panelStack.spacing = 10;
     panelStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [_filterPanel addSubview:panelStack];
+    [_filterPanelScrollView addSubview:panelStack];
 
     // 搜索名称（ZL2M3SearchBar 组件复用：0.5s 防抖 + return 立即搜）
     _nameSearchBar = [[ZL2M3SearchBar alloc] init];
@@ -1028,6 +1036,7 @@ static UIColor *ZL2AssetSourceBadgeColor(NSInteger apiSource) {
         _importButton.layer.cornerRadius = [ZL2Theme radiusM];
         _importButton.layer.masksToBounds = YES;
         _importButton.titleLabel.font = [ZL2Theme fontLabelLarge];
+        [_importButton.heightAnchor constraintEqualToConstant:44].active = YES;
         [_importButton setTitle:localize(@"dl.asset.import", nil) forState:UIControlStateNormal];
         [_importButton setTitleColor:[ZL2Theme onSurface] forState:UIControlStateNormal];
         _importButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1185,12 +1194,17 @@ static UIColor *ZL2AssetSourceBadgeColor(NSInteger apiSource) {
     [NSLayoutConstraint activateConstraints:@[
         [_filterPanel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
         [_filterPanel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
-        [_filterPanel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.bottomAnchor],
+        [_filterPanel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
 
-        [panelStack.topAnchor constraintEqualToAnchor:_filterPanel.topAnchor constant:4],
-        [panelStack.leadingAnchor constraintEqualToAnchor:_filterPanel.leadingAnchor constant:6],
-        [_filterPanel.trailingAnchor constraintEqualToAnchor:panelStack.trailingAnchor constant:6],
-        [panelStack.bottomAnchor constraintLessThanOrEqualToAnchor:_filterPanel.bottomAnchor constant:-4],
+        [_filterPanelScrollView.topAnchor constraintEqualToAnchor:_filterPanel.topAnchor],
+        [_filterPanelScrollView.leadingAnchor constraintEqualToAnchor:_filterPanel.leadingAnchor],
+        [_filterPanelScrollView.trailingAnchor constraintEqualToAnchor:_filterPanel.trailingAnchor],
+        [_filterPanelScrollView.bottomAnchor constraintEqualToAnchor:_filterPanel.bottomAnchor],
+
+        [panelStack.topAnchor constraintEqualToAnchor:_filterPanelScrollView.contentLayoutGuide.topAnchor constant:4],
+        [panelStack.leadingAnchor constraintEqualToAnchor:_filterPanelScrollView.frameLayoutGuide.leadingAnchor constant:6],
+        [panelStack.trailingAnchor constraintEqualToAnchor:_filterPanelScrollView.frameLayoutGuide.trailingAnchor constant:-6],
+        [panelStack.bottomAnchor constraintEqualToAnchor:_filterPanelScrollView.contentLayoutGuide.bottomAnchor constant:-4],
 
         [_paginationBar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
         [_paginationBar.centerXAnchor constraintEqualToAnchor:_tableView.centerXAnchor],
@@ -1432,6 +1446,13 @@ static UIColor *ZL2AssetSourceBadgeColor(NSInteger apiSource) {
     }
     BOOL wide = (self.view.bounds.size.width >= 560.0);
     [self ame_setFilterPanelVisible:wide];
+    if (wide) {
+        [self.filterPanelScrollView layoutIfNeeded];
+        BOOL needsScroll = self.filterPanelScrollView.contentSize.height >
+                           CGRectGetHeight(self.filterPanelScrollView.bounds) + 1.0;
+        self.filterPanelScrollView.scrollEnabled = needsScroll;
+        self.filterPanelScrollView.showsVerticalScrollIndicator = needsScroll;
+    }
 }
 
 #pragma mark - 收藏模式（7.0-UI-14：收藏仓库直出 + 全链同构复用）
