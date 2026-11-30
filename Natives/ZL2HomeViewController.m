@@ -1408,9 +1408,11 @@ static const CGFloat ame477_VersionCardHeight = 68;    // v1.0 版本选择卡�
     _versionCard.isAccessibilityElement = YES;
     _versionCard.accessibilityTraits = UIAccessibilityTraitButton;
     _versionCard.accessibilityIdentifier = @"zl2_home_version_card";
-    [(ZL2HomeTapControl *)_versionCard addTarget:self         // ★Task477：同上降型 cast
-                     action:@selector(versionCardTapped)
-           forControlEvents:UIControlEventTouchUpInside];
+    // ★Task400 遗留绑定摘除：versionCardTapped 已随原地滚轮退役（见文件后部
+    //   墓碑注释），但此处 addTarget 未同步删除——点按版本行即
+    //   -[ZL2HomeViewController versionCardTapped]: unrecognized selector
+    //   闪退（fatal_trace 2026-11-30 21:26/21:43/21:44 三连实锚）。
+    //   版本选择由卡内滚轮拖拽/吸附完成（onSettle），管理入口 = 卡尾齿轮钮。
     [_menuStack addArrangedSubview:_versionCard];
 
     _versionIconBg = [[UIView alloc] init];
