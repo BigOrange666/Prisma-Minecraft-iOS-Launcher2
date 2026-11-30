@@ -111,8 +111,13 @@
     建议使用中文，结尾不加句号或其他标点符号。
     
     **示例**：
-    - fix(DAO): 用户查询缺少 username 属性
-    - feat(Controller): 用户查询接口开发
+    - fix(DAO): Task513 —— 用户查询缺少 username 属性
+    - feat(Controller): Task514 —— 用户查询接口开发
+
+    **Task 号规则（对齐上游）**：
+    - 每个提交主题必须包含 `TaskNNN`；同一轮后续修复使用 `TaskNNN-rN`。
+    - 每轮取上游当前最大 Task 号顺位 +1；最新提交同步重锚 `Natives/BuildTag.h` 的 `ame415_buildTag`，并执行当代 `scripts/taskNNN_anchor_sweep.py` 更新各代门禁脚本靶值、在 `Natives/resources/Frameworks/libMobileGL.PROVENANCE.md` 追加当代条目。
+    - 与上游合并 / 变基 / cherry-pick 时若发生冲突或 Task 号已被占用，本批 Task 顺位自动 +1，并同步重锚 BuildTag、门禁脚本与 PROVENANCE。
     
     **好处**：
     - 便于程序员对提交历史进行追溯，了解发生了什么情况

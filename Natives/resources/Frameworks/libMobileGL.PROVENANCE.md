@@ -508,3 +508,10 @@
   （ame512_isImportStagingPath + fall-through 隔离/主根解析）；ModService.m
   扫描根纵深防线（ame371_push staging 过滤）。
 - 指纹延续：dev26xxxx / MobileGlues 2.0.x / 装机锚 Task511 顺延 Task512。
+
+## Task513 · 2026-12-17
+
+**MobileGL 本体零动轮**（vendored dylib 分毫不动；本轮为 dev 整合批次）。
+
+- 变更：整合包导入修复（包内启动描述解析 / 稳定版本 ID 落盘 / 失败中止；资源补齐限时与 dlopen 锚点；整合包 profile 统一主根与库门重试）；dyld 库校验旁路开关移至「设置-启动器-调试」（默认绕过校验，开启后禁用旁路，恢复 dyld 库校验）；CI 构建检出补足提交历史（fetch-depth: 50 供 BuildTag 锚点门读取）。
+- 门禁：BuildTag 重锚 Task513 · 2026-12-17；task513_anchor_sweep 45 文件四形态 residual-zero；旧代门禁靶值随代顺延。

@@ -83,14 +83,14 @@ def gate_c(gp):
 
 def gate_d(tag, bat, prov):
     ok = True
-    ok &= check("D1 BuildTag = Task512 · 2026-12-13",
-                'ame415_buildTag = @"Task512 · 2026-12-13"' in tag
+    ok &= check("D1 BuildTag = Task513 · 2026-12-17",
+                'ame415_buildTag = @"Task513 · 2026-12-17"' in tag
                 and "Task510 · 2026-12-12" not in tag)
     ok &= check("D2 电池登记 task511 双 runner",
                 "run_py task511     scripts/task511_selfcheck.py" in bat
                 and "run_py task511_self scripts/task511_selfcheck.py --selftest" in bat)
     ok &= check("D3 PROVENANCE Task511 条目（零动轮留档）",
-                "## Task512 · 2026-12-13" in prov and "版本感知播种" in prov)
+                "## Task513 · 2026-12-17" in prov and "版本感知播种" in prov)
     return ok
 
 
@@ -106,7 +106,7 @@ def main():
     ok &= gate_b(gp)
     ok &= gate_c(gp)
     ok &= gate_d(tag, bat, prov)
-    print(("ALL GREEN" if ok else "RED") + "（本 selfcheck 源 = Task512 · 2026-12-13）")
+    print(("ALL GREEN" if ok else "RED") + "（本 selfcheck 源 = Task513 · 2026-12-17）")
     return 0 if ok else 1
 
 
