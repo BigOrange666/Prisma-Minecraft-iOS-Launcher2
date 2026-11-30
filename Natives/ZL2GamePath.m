@@ -122,7 +122,17 @@
     // ① ★Task484：版本级隔离切换分支退役（FML 12 game locator 硬要求
     //   gameDir 直接包含 versions/，mclo.gs/x9rnO7v 定谳）——恒走主根；
     //   isolationType 配置继续留存供 UI 展示，启动链不再消费。
-    // ② 实例自定义路径（上游 customPath 分支同构；历史隔离形态值惰性不读）
+    // ② ★Task484-r4（单体根一致性）：整合包 profile 的 gameDir 只是导入期账本
+    //   目录（Task474 已把 mods/config/saves 提升进主根），启动链必须回主根——
+    //   否则 CWD/libraries 根落在账本目录：库门误判几乎所有依赖缺失并串行重下，
+    //   FML game locator 也因该目录不含 versions/ 直接失败。自定义 gameDir 仅对
+    //   非整合包实例保留。
+    NSString *ame484_type = [ame473_prof[@"type"] isKindOfClass:[NSString class]]
+        ? ame473_prof[@"type"] : @"";
+    if ([ame484_type isEqualToString:@"modpack"]) {
+        return [self gameHome];
+    }
+    // 实例自定义路径（上游 customPath 分支同构；历史隔离形态值惰性不读）
     NSString *ame473_gd = [ame473_prof[@"gameDir"] isKindOfClass:[NSString class]]
         ? ame473_prof[@"gameDir"] : @"";
     if (ame473_gd.length > 0 && ![ame473_gd isEqualToString:@"."]
