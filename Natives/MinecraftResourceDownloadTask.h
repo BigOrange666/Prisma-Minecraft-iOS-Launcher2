@@ -24,6 +24,12 @@ extern NSString * const kMinecraftResourceDownloadBackgroundSessionIdentifier;
 // 而是记录到此数组，最终汇总报告给用户。每个元素是 @{@"name": ..., "error": ...}
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *failedFiles;
 
+// 整合包导入链（ModpackImportService.ensureCompleteVersionInstalled）专用：
+// 置 YES 时禁止 downloadVersion: 里的 Task302 下载前 profile 预登记——整合包
+// 一律由 importModpack 成功收尾时统一注册 profile，失败/取消不留下幽灵实例。
+// 默认 NO（对象 ivar 零初始化）：常规原版/手动下载保留下载前预登记的既有语义。
+@property (nonatomic, assign) BOOL suppressUpfrontProfileRegistration;
+
 // 新增方法声明（用于账户检查）
 - (BOOL)checkAccessWithDialog:(BOOL)show;
 

@@ -37,7 +37,135 @@
 #import "PLDownloadClient.h"
 #import "PLMirrorCenter.h"
 
+#include <stdint.h>
+
 static NSString * const kImportedModpacksKey = @"ImportedModpacks";
+
+/// 无加载器（Vanilla）判据统一入口：nil/非字符串/空串/@"Vanilla"（忽略大小写）。
+/// Vanilla 也使用包唯一版本 id（<mc>-vanilla-<hash8> + shim JSON）；
+/// Fabric/Quilt/Forge/NeoForge 维持既有 ID 规则（本轮不改）。
+static BOOL ModpackLoaderIsVanilla(NSString *loader) {
+    if (![loader isKindOfClass:[NSString class]] || loader.length == 0) return YES;
+    return [loader caseInsensitiveCompare:@"Vanilla"] == NSOrderedSame;
+}
+
+/// 版本 id / 目录名安全单路径段：拒绝空、"."/".."、隐藏名、路径分隔符、
+/// 冒号（部分文件系统语义）、控制字符、首尾空白，长度上限 128。
+/// 内嵌 bootstrap 的 JSON id 必须过此闸才能作为 versions/<id>/ 的稳定 id。
+static BOOL ModpackIsSafePathSegment(NSString *segment) {
+    if (![segment isKindOfClass:[NSString class]] || segment.length == 0 || segment.length > 128) return NO;
+    if ([segment isEqualToString:@"."] || [segment isEqualToString:@".."]) return NO;
+    if ([segment hasPrefix:@"."]) return NO;
+    NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@"/\\:"];
+    if ([segment rangeOfCharacterFromSet:separators].location != NSNotFound) return NO;
+    if ([segment rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return NO;
+    NSString *trimmed = [segment stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmed isEqualToString:segment];
+}
+
+/// 包级稳定哈希：FNV-1a 32 位，输入 name|version|minecraftVersion 的 UTF-8 字节。
+/// 不用 NSString.hash（进程内随机化，非跨启动稳定）。输出 8 位小写 hex，供
+/// 跨重导入稳定、跨整合包（同名同 MC 不同版本）区分。
+static NSString *ModpackStablePackageKeyHash(NSDictionary *modpackInfo) {
+    NSString *name = [modpackInfo[@"name"] isKindOfClass:[NSString class]] ? modpackInfo[@"name"] : @"";
+    NSString *version = [modpackInfo[@"version"] isKindOfClass:[NSString class]] ? modpackInfo[@"version"] : @"";
+    NSString *mc = [modpackInfo[@"minecraftVersion"] isKindOfClass:[NSString class]] ? modpackInfo[@"minecraftVersion"] : @"";
+    NSString *input = [NSString stringWithFormat:@"%@|%@|%@", name, version, mc];
+    NSData *data = [input dataUsingEncoding:NSUTF8StringEncoding];
+    uint32_t hash = 2166136261u;
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length; i++) {
+        hash ^= (uint32_t)bytes[i];
+        hash *= 16777619u;
+    }
+    return [NSString stringWithFormat:@"%08x", (unsigned int)hash];
+}
+
+/// 组合稳定版本 id：<base>-<hash8>，总长上限 128；超长时截断 base 保留 hash 后缀。
+static NSString *ModpackVersionIdWithSuffix(NSString *base, NSString *hash) {
+    if (![base isKindOfClass:[NSString class]] || base.length == 0
+        || ![hash isKindOfClass:[NSString class]] || hash.length == 0) {
+        return @"";
+    }
+    NSString *suffix = [NSString stringWithFormat:@"-%@", hash];
+    if (suffix.length >= 128) return @"";
+    NSUInteger maxBaseLength = 128 - suffix.length;
+    NSString *truncatedBase = base.length > maxBaseLength ? [base substringToIndex:maxBaseLength] : base;
+    return [truncatedBase stringByAppendingString:suffix];
+}
+
+/// 归档内相对路径安全：无绝对前缀、无反斜杠、无空段、无 "."/".."、无控制字符。
+/// 用于嵌入 JSON 的 library artifact.path（downloadClientLibraries 直接拼
+/// POJAV_GAME_DIR/libraries/<path>，绝不允许路径穿越）。
+static BOOL ModpackIsSafeRelativePath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    if ([path hasPrefix:@"/"] || [path containsString:@"\\"]) return NO;
+    if ([path rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return NO;
+    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
+        if (part.length == 0 || [part isEqualToString:@"."] || [part isEqualToString:@".."]) return NO;
+    }
+    return YES;
+}
+
+static BOOL ModpackIsSHA1Hex(NSString *sha) {
+    if (![sha isKindOfClass:[NSString class]] || sha.length != 40) return NO;
+    NSCharacterSet *nonHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+    return [sha rangeOfCharacterFromSet:nonHex].location == NSNotFound;
+}
+
+static BOOL ModpackIsHTTPURLString(NSString *string) {
+    if (![string isKindOfClass:[NSString class]] || string.length == 0) return NO;
+    NSURL *url = [NSURL URLWithString:string];
+    NSString *scheme = url.scheme.lowercaseString;
+    return url != nil && ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]);
+}
+
+static NSError *ModpackBootstrapError(NSInteger code, NSString *message) {
+    return [NSError errorWithDomain:@"ModpackImportError"
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"Embedded version metadata is invalid"}];
+}
+
+/// 校验 version JSON 的 downloads.client / assetIndex 同款下载描述：
+/// url 必须 http(s)、sha1 必须 40 hex、size 必须非负数字。
+static BOOL ModpackValidateDownloadDescriptor(NSDictionary *descriptor, NSString *label, NSError **error) {
+    if (![descriptor isKindOfClass:[NSDictionary class]]) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:@"Embedded version %@ descriptor is missing", label]);
+        return NO;
+    }
+    if (!ModpackIsHTTPURLString(descriptor[@"url"])) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:@"Embedded version %@ has no valid http(s) url", label]);
+        return NO;
+    }
+    if (!ModpackIsSHA1Hex(descriptor[@"sha1"])) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:@"Embedded version %@ has no valid sha1", label]);
+        return NO;
+    }
+    NSNumber *size = [descriptor[@"size"] isKindOfClass:[NSNumber class]] ? descriptor[@"size"] : nil;
+    if (!size || size.longLongValue < 0) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:@"Embedded version %@ has no valid size", label]);
+        return NO;
+    }
+    return YES;
+}
+
+/// 嵌入 bootstrap 的 javaVersion 原样转 profile（component/majorVersion 均来自 JSON，
+/// 不按 MC 版本猜）。返回 nil 表示 JSON 未声明可用 javaVersion，由调用方走原逻辑。
+static NSDictionary *ModpackEmbeddedJavaVersion(NSDictionary *modpackInfo) {
+    NSDictionary *embedded = [modpackInfo[@"embeddedVersionJson"] isKindOfClass:[NSDictionary class]]
+        ? modpackInfo[@"embeddedVersionJson"] : nil;
+    NSDictionary *javaVersion = [embedded[@"javaVersion"] isKindOfClass:[NSDictionary class]]
+        ? embedded[@"javaVersion"] : nil;
+    NSNumber *major = [javaVersion[@"majorVersion"] isKindOfClass:[NSNumber class]]
+        ? javaVersion[@"majorVersion"] : nil;
+    if (major.integerValue <= 0) return nil;
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    result[@"majorVersion"] = @(major.integerValue);
+    NSString *component = [javaVersion[@"component"] isKindOfClass:[NSString class]]
+        ? javaVersion[@"component"] : nil;
+    if (component.length > 0) result[@"component"] = component;
+    return result;
+}
 
 @interface ModpackImportService ()
 /// 整合包工作区根目录: <POJAV_GAME_DIR>/custom_gamedir
@@ -58,6 +186,8 @@ static NSString * const kImportedModpacksKey = @"ImportedModpacks";
 @property (nonatomic, copy, nullable) NSString *currentImportTaskId;
 /// Task 5.9：本次导入写入主 versions 目录的 version JSON 路径（取消时清理）
 @property (nonatomic, copy, nullable) NSString *createdVersionJsonDir;
+/// 本次导入新建的 version JSON 文件（目录原本已存在时只摘文件，绝不整删共享目录）
+@property (nonatomic, copy, nullable) NSString *createdVersionJsonFilePath;
 /// Task 5.9：本次导入下载的临时 installer jar 路径（取消时清理）
 @property (nonatomic, copy, nullable) NSString *currentTmpInstallerPath;
 
@@ -773,7 +903,7 @@ static NSString * const kImportedModpacksKey = @"ImportedModpacks";
     // 提取 icon.png (如果有)
     NSString *iconBase64 = [self extractIconFromArchive:archive];
 
-    return @{
+    NSMutableDictionary *result = [@{
         @"id": modpackId,
         @"name": name,
         @"version": version,
@@ -787,7 +917,524 @@ static NSString * const kImportedModpacksKey = @"ImportedModpacks";
         //   importModpack .count 崩）：只兑 nil 不兑异类型，非数组一律回落空数组。
         @"files": [indexDict[@"files"] isKindOfClass:[NSArray class]] ? indexDict[@"files"] : @[],
         @"iconBase64": iconBase64 ?: @""
+    } mutableCopy];
+
+    // 仅当 Modrinth dependencies 未声明任何显式 loader 时才探测包内自描述 bootstrap
+    // （lwjgl3ify relaucher version.json）。显式 loader 的包不扫描、不覆盖其元数据。
+    // 找到候选但校验失败 → 明确 NSError，绝不静默回落 Vanilla。
+    if (ModpackLoaderIsVanilla(loader)) {
+        NSError *bootstrapError = nil;
+        NSDictionary *bootstrap = [self detectEmbeddedBootstrapInArchive:archive
+                                                       minecraftVersion:minecraftVersion
+                                                                  error:&bootstrapError];
+        if (bootstrapError) {
+            NSLog(@"[ModpackImport] Embedded bootstrap rejected: %@", bootstrapError.localizedDescription);
+            if (error) *error = bootstrapError;
+            return nil;
+        }
+        if (bootstrap) {
+            result[@"embeddedVersionJson"] = bootstrap[@"versionJson"];
+            result[@"loader"] = bootstrap[@"loader"];
+            result[@"loaderVersion"] = bootstrap[@"loaderVersion"];
+            result[@"minecraftVersion"] = bootstrap[@"minecraftVersion"];
+            NSLog(@"[ModpackImport] Embedded bootstrap accepted: id=%@ loader=%@ %@ mc=%@ (%@)",
+                  [bootstrap[@"versionJson"] objectForKey:@"id"],
+                  bootstrap[@"loader"], bootstrap[@"loaderVersion"],
+                  bootstrap[@"minecraftVersion"], bootstrap[@"entryPath"]);
+        }
+    }
+
+    return result;
+}
+
+/// 探测 Modrinth overrides/client-overrides 内的 lwjgl3ify relaucher bootstrap。
+/// 只做归档读取与 JSON 校验，绝不执行 jar。规则：
+///   - 无候选 → nil/error=nil（调用方保留既有 Vanilla 行为）
+///   - 同一 jar 名同时出现在 overrides 与 client-overrides → 优先 client-overrides
+///   - 多个不同 jar 名 → 明确 NSError（不做目录遍历顺序随机选择）
+///   - 候选存在但缺 version.json / JSON 畸形 / 结构校验失败 → 明确 NSError（不静默回 Vanilla）
+- (nullable NSDictionary *)detectEmbeddedBootstrapInArchive:(UZKArchive *)archive
+                                           minecraftVersion:(NSString *)minecraftVersion
+                                                      error:(NSError **)error {
+    NSMutableDictionary<NSString *, NSString *> *candidates = [NSMutableDictionary dictionary];
+    NSError *scanError = nil;
+    [archive performOnFilesInArchive:^(UZKFileInfo *fileInfo, BOOL *stop) {
+        if (fileInfo.isDirectory) return;
+        NSString *archivePath = fileInfo.filename;
+        if (![archivePath isKindOfClass:[NSString class]] || archivePath.length == 0) return;
+        NSString *path = archivePath;
+        if ([path.lowercaseString hasPrefix:@".minecraft/"]) {
+            path = [path substringFromIndex:@".minecraft/".length];
+        }
+        NSString *lower = path.lowercaseString;
+        BOOL inMods = [lower hasPrefix:@"overrides/mods/"] || [lower hasPrefix:@"client-overrides/mods/"];
+        if (!inMods) return;
+        NSString *base = path.lastPathComponent;
+        NSString *baseLower = base.lowercaseString;
+        if (![baseLower hasPrefix:@"lwjgl3ify-"] || ![baseLower hasSuffix:@".jar"]) return;
+        NSString *existing = candidates[baseLower];
+        // 同一文件名的 client-overrides 优先（客户端覆盖层语义）；存原始归档路径供提取。
+        if (!existing || [lower hasPrefix:@"client-overrides/mods/"]) {
+            candidates[baseLower] = archivePath;
+        }
+    } error:&scanError];
+    if (scanError) {
+        NSLog(@"[ModpackImport] Embedded bootstrap scan warning: %@", scanError.localizedDescription);
+    }
+    if (candidates.count == 0) return nil;
+    if (candidates.count > 1) {
+        NSArray<NSString *> *names = [candidates.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        if (error) {
+            *error = ModpackBootstrapError(4010, [NSString stringWithFormat:
+                @"Multiple embedded bootstrap candidates are ambiguous: %@", [names componentsJoinedByString:@", "]]);
+        }
+        return nil;
+    }
+    NSString *entryPath = candidates.allValues.firstObject;
+    NSError *extractError = nil;
+    NSData *jarData = [archive extractDataFromFile:entryPath error:&extractError];
+    if (jarData.length == 0) {
+        if (error) {
+            *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Embedded bootstrap %@ could not be read from the archive: %@",
+                entryPath, extractError.localizedDescription ?: @"empty data"]);
+        }
+        return nil;
+    }
+    if (jarData.length > 64 * 1024 * 1024) {
+        if (error) {
+            *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Embedded bootstrap %@ is unreasonably large (%lu bytes)", entryPath, (unsigned long)jarData.length]);
+        }
+        return nil;
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *tmpRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"ame-bootstrap-%@", [NSUUID UUID].UUIDString]];
+    NSError *tmpCreateError = nil;
+    if (![fm createDirectoryAtPath:tmpRoot withIntermediateDirectories:YES attributes:nil error:&tmpCreateError]) {
+        if (error) {
+            *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Unable to create sandbox temp dir for embedded bootstrap: %@",
+                tmpCreateError.localizedDescription ?: @"unknown"]);
+        }
+        return nil;
+    }
+    NSString *tmpJarPath = [tmpRoot stringByAppendingPathComponent:@"bootstrap.jar"];
+    NSError *bootstrapError = nil;
+    NSMutableDictionary *bootstrap = nil;
+    @try {
+        NSError *writeError = nil;
+        if (![jarData writeToFile:tmpJarPath options:NSDataWritingAtomic error:&writeError]) {
+            bootstrapError = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Unable to stage embedded bootstrap jar: %@", writeError.localizedDescription ?: @"unknown"]);
+        } else {
+            NSError *innerOpenError = nil;
+            UZKArchive *inner = [[UZKArchive alloc] initWithPath:tmpJarPath error:&innerOpenError];
+            if (!inner || innerOpenError) {
+                bootstrapError = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                    @"Embedded bootstrap jar %@ is not a readable archive: %@",
+                    entryPath, innerOpenError.localizedDescription ?: @"unknown"]);
+            } else {
+                NSError *innerReadError = nil;
+                NSData *versionData = [inner extractDataFromFile:@"me/eigenraven/lwjgl3ify/relauncher/version.json"
+                                                           error:&innerReadError];
+                if (versionData.length == 0) {
+                    bootstrapError = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                        @"Embedded bootstrap %@ is missing me/eigenraven/lwjgl3ify/relauncher/version.json: %@",
+                        entryPath, innerReadError.localizedDescription ?: @"not found"]);
+                } else {
+                    NSError *jsonError = nil;
+                    id object = [NSJSONSerialization JSONObjectWithData:versionData options:0 error:&jsonError];
+                    if (jsonError || ![object isKindOfClass:[NSDictionary class]]) {
+                        bootstrapError = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                            @"Embedded bootstrap version.json is not a JSON object: %@",
+                            jsonError.localizedDescription ?: @"unexpected root type"]);
+                    } else {
+                        NSDictionary *versionJson = object;
+                        NSString *embeddedMc = nil, *detectedLoader = nil, *detectedLoaderVersion = nil;
+                        NSError *validationError = nil;
+                        if (![self validateEmbeddedVersionJson:versionJson
+                                             minecraftVersion:minecraftVersion
+                                                    embeddedMc:&embeddedMc
+                                                        loader:&detectedLoader
+                                                 loaderVersion:&detectedLoaderVersion
+                                                         error:&validationError]) {
+                            bootstrapError = validationError;
+                        } else {
+                            bootstrap = [@{
+                                @"versionJson": versionJson,
+                                @"minecraftVersion": embeddedMc,
+                                @"loader": detectedLoader,
+                                @"loaderVersion": detectedLoaderVersion,
+                                @"entryPath": entryPath
+                            } mutableCopy];
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        bootstrapError = ModpackBootstrapError(4009, [NSString stringWithFormat:
+            @"Embedded bootstrap read threw %@: %@", exception.name, exception.reason ?: @"unknown"]);
+    } @finally {
+        // 临时 jar 只存在于本次解析；任何路径都清理。绝不执行该 jar。
+        [fm removeItemAtPath:tmpRoot error:nil];
+    }
+    if (bootstrapError) {
+        if (error) *error = bootstrapError;
+        return nil;
+    }
+    return bootstrap;
+}
+
+/// 严格校验内嵌 version.json：id/主类/javaVersion/libraries/downloads/assetIndex/
+/// 下载描述/路径安全/minecraft 一致性。Forge 坐标与 loaderVersion 从 libraries
+/// 的 Maven 坐标解析（不硬编码任何 GTNH 版本）。
+- (BOOL)validateEmbeddedVersionJson:(NSDictionary *)json
+                   minecraftVersion:(NSString *)modpackMinecraftVersion
+                         embeddedMc:(NSString **)outEmbeddedMc
+                             loader:(NSString **)outLoader
+                      loaderVersion:(NSString **)outLoaderVersion
+                              error:(NSError **)error {
+    NSString *jsonId = json[@"id"];
+    if (!ModpackIsSafePathSegment(jsonId)) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has an unsafe or missing id");
+        return NO;
+    }
+    NSString *mainClass = json[@"mainClass"];
+    if (![mainClass isKindOfClass:[NSString class]] || mainClass.length == 0
+        || [mainClass rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound
+        || [mainClass rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has an invalid mainClass");
+        return NO;
+    }
+    NSDictionary *javaVersion = [json[@"javaVersion"] isKindOfClass:[NSDictionary class]] ? json[@"javaVersion"] : nil;
+    NSNumber *javaMajor = [javaVersion[@"majorVersion"] isKindOfClass:[NSNumber class]] ? javaVersion[@"majorVersion"] : nil;
+    if (!javaVersion || javaMajor.integerValue <= 0) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has no valid javaVersion.majorVersion");
+        return NO;
+    }
+    if (javaVersion[@"component"] && ![javaVersion[@"component"] isKindOfClass:[NSString class]]) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON javaVersion.component is not a string");
+        return NO;
+    }
+
+    NSDictionary *downloads = [json[@"downloads"] isKindOfClass:[NSDictionary class]] ? json[@"downloads"] : nil;
+    if (!downloads) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has no downloads object");
+        return NO;
+    }
+    if (!ModpackValidateDownloadDescriptor(downloads[@"client"], @"downloads.client", error)) {
+        return NO;
+    }
+    NSDictionary *assetIndex = [json[@"assetIndex"] isKindOfClass:[NSDictionary class]] ? json[@"assetIndex"] : nil;
+    NSString *embeddedMc = assetIndex[@"id"];
+    if (!ModpackIsSafePathSegment(embeddedMc)) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has an unsafe or missing assetIndex.id");
+        return NO;
+    }
+    if (!ModpackValidateDownloadDescriptor(assetIndex, @"assetIndex", error)) {
+        return NO;
+    }
+
+    NSArray *libraries = [json[@"libraries"] isKindOfClass:[NSArray class]] ? json[@"libraries"] : nil;
+    if (libraries.count == 0) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has no libraries");
+        return NO;
+    }
+    NSString *forgeVersion = nil, *neoForgeVersion = nil;
+    NSUInteger artifactLibraryCount = 0;
+    for (id item in libraries) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            if (error) *error = ModpackBootstrapError(4009, @"Embedded version library entry is not an object");
+            return NO;
+        }
+        NSDictionary *library = item;
+        NSString *name = library[@"name"];
+        if (![name isKindOfClass:[NSString class]] || name.length == 0
+            || [name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound
+            || [name containsString:@"/"] || [name containsString:@"\\"]) {
+            if (error) *error = ModpackBootstrapError(4009, @"Embedded version library has an invalid name");
+            return NO;
+        }
+        NSArray<NSString *> *parts = [name componentsSeparatedByString:@":"];
+        if (parts.count < 3) {
+            if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Embedded version library name is not a Maven coordinate: %@", name]);
+            return NO;
+        }
+        for (NSString *part in parts) {
+            if (part.length == 0 || [part isEqualToString:@"."] || [part isEqualToString:@".."]
+                || [part containsString:@".."]) {
+                if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                    @"Embedded version library name has an unsafe coordinate segment: %@", name]);
+                return NO;
+            }
+        }
+        if ([parts[0] isEqualToString:@"net.minecraftforge"] && [parts[1] isEqualToString:@"forge"] && !forgeVersion) {
+            forgeVersion = parts[2];
+        } else if ([parts[0] isEqualToString:@"net.neoforged"]
+                   && ([parts[1] isEqualToString:@"forge"] || [parts[1] isEqualToString:@"neoforge"])
+                   && !neoForgeVersion) {
+            neoForgeVersion = parts[2];
+        }
+
+        NSDictionary *libraryDownloads = [library[@"downloads"] isKindOfClass:[NSDictionary class]]
+            ? library[@"downloads"] : nil;
+        if (!libraryDownloads) {
+            if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Embedded version library has no downloads object: %@", name]);
+            return NO;
+        }
+        NSDictionary *artifact = [libraryDownloads[@"artifact"] isKindOfClass:[NSDictionary class]]
+            ? libraryDownloads[@"artifact"] : nil;
+        NSDictionary *classifiers = [libraryDownloads[@"classifiers"] isKindOfClass:[NSDictionary class]]
+            ? libraryDownloads[@"classifiers"] : nil;
+        if (artifact) {
+            if (!ModpackValidateDownloadDescriptor(artifact,
+                    [NSString stringWithFormat:@"library %@ artifact", name], error)) {
+                return NO;
+            }
+            id path = artifact[@"path"];
+            if (path && (![path isKindOfClass:[NSString class]] || !ModpackIsSafeRelativePath(path))) {
+                if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                    @"Embedded version library artifact path is unsafe: %@", name]);
+                return NO;
+            }
+            artifactLibraryCount++;
+        } else if (!classifiers || classifiers.count == 0) {
+            if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                @"Embedded version library has neither artifact nor classifiers: %@", name]);
+            return NO;
+        }
+    }
+    if (artifactLibraryCount == 0) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON has no downloadable library artifacts");
+        return NO;
+    }
+
+    id arguments = json[@"arguments"];
+    if (arguments) {
+        if (![arguments isKindOfClass:[NSDictionary class]]) {
+            if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON arguments is not an object");
+            return NO;
+        }
+        for (NSString *key in @[@"jvm", @"game"]) {
+            id value = arguments[key];
+            if (value && ![value isKindOfClass:[NSArray class]]) {
+                if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+                    @"Embedded version JSON arguments.%@ is not an array", key]);
+                return NO;
+            }
+        }
+    }
+
+    id assets = json[@"assets"];
+    if (assets && (![assets isKindOfClass:[NSString class]] || [(NSString *)assets length] == 0)) {
+        if (error) *error = ModpackBootstrapError(4009, @"Embedded version JSON assets is not a string");
+        return NO;
+    }
+    NSString *assetsString = [assets isKindOfClass:[NSString class]] ? assets : nil;
+    if (assetsString.length > 0
+        && ![assetsString isEqualToString:@"legacy"] && ![assetsString isEqualToString:embeddedMc]) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+            @"Embedded version assets (%@) disagree with assetIndex.id (%@)", assetsString, embeddedMc]);
+        return NO;
+    }
+
+    if (modpackMinecraftVersion.length > 0
+        && ![modpackMinecraftVersion isEqualToString:@"unknown"]
+        && ![modpackMinecraftVersion isEqualToString:embeddedMc]) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+            @"Embedded version minecraft (%@) disagrees with modpack dependency minecraft (%@)",
+            embeddedMc, modpackMinecraftVersion]);
+        return NO;
+    }
+
+    NSString *detectedLoader = nil, *detectedLoaderVersion = nil;
+    if (forgeVersion.length > 0) {
+        detectedLoader = @"Forge";
+        detectedLoaderVersion = forgeVersion;
+    } else if (neoForgeVersion.length > 0) {
+        detectedLoader = @"NeoForge";
+        detectedLoaderVersion = neoForgeVersion;
+    } else {
+        // 自描述：没有可识别 loader 坐标时仍保留嵌入式版本，不造 Forge 版本号。
+        detectedLoader = @"Embedded";
+        detectedLoaderVersion = jsonId;
+    }
+    if (outEmbeddedMc) *outEmbeddedMc = embeddedMc;
+    if (outLoader) *outLoader = detectedLoader;
+    if (outLoaderVersion) *outLoaderVersion = detectedLoaderVersion;
+    return YES;
+}
+
+/// 把已校验的内嵌 version.json 深拷贝为 mutable、改写 id 为包唯一 versionId 后
+/// 走统一安全落盘。其余字段（mainClass/arguments/libraries/downloads/assetIndex/
+/// javaVersion）原样保留。
+- (BOOL)installEmbeddedVersionJson:(NSDictionary *)versionJson
+                         versionId:(NSString *)versionId
+                  minecraftVersion:(NSString *)minecraftVersion
+                             error:(NSError **)error {
+    NSError *copyError = nil;
+    NSData *copyData = [NSJSONSerialization dataWithJSONObject:versionJson options:0 error:&copyError];
+    if (!copyData) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+            @"Unable to deep-copy embedded version JSON: %@", copyError.localizedDescription ?: @"unknown"]);
+        return NO;
+    }
+    id copyObject = [NSJSONSerialization JSONObjectWithData:copyData
+                                                    options:NSJSONReadingMutableContainers
+                                                      error:&copyError];
+    if (![copyObject isKindOfClass:[NSMutableDictionary class]]) {
+        if (error) *error = ModpackBootstrapError(4009, [NSString stringWithFormat:
+            @"Embedded version JSON deep-copy is not a mutable object: %@", copyError.localizedDescription ?: @"unknown"]);
+        return NO;
+    }
+    NSMutableDictionary *mutableJson = copyObject;
+    mutableJson[@"id"] = versionId;
+    return [self installVersionJson:mutableJson
+                         expectedId:versionId
+                    minecraftVersion:minecraftVersion
+                   validateEmbedded:YES
+                              error:error];
+}
+
+/// Vanilla shim：{id, inheritsFrom, type} 落盘。真实父 JSON（Mojang 完整版本）
+/// 由 ensureCompleteVersionInstalled 的 ensureParentVersionExists 拉取到
+/// versions/<minecraftVersion>/，shim 只负责把 lastVersionId 指向包唯一 id。
+- (BOOL)installVanillaShimVersionJson:(NSString *)minecraftVersion
+                            versionId:(NSString *)versionId
+                                error:(NSError **)error {
+    if (!ModpackIsSafePathSegment(minecraftVersion)) {
+        if (error) *error = ModpackBootstrapError(4011, @"Vanilla shim has an unsafe minecraft version");
+        return NO;
+    }
+    NSDictionary *shim = @{
+        @"id": versionId,
+        @"inheritsFrom": minecraftVersion,
+        @"type": @"release"
     };
+    return [self installVersionJson:shim
+                         expectedId:versionId
+                    minecraftVersion:minecraftVersion
+                   validateEmbedded:NO
+                              error:error];
+}
+
+/// 统一安全落盘：目录/JSON 原本已存在时只复用，绝不覆盖共享版本；仅当本次
+/// 新建目录或文件时记录到 cleanup 跟踪（失败时只摘本次产物）。
+- (BOOL)installVersionJson:(NSDictionary *)versionJson
+                expectedId:(NSString *)versionId
+           minecraftVersion:(NSString *)minecraftVersion
+          validateEmbedded:(BOOL)validateEmbedded
+                     error:(NSError **)error {
+    if (!ModpackIsSafePathSegment(versionId)) {
+        if (error) *error = ModpackBootstrapError(4011, @"Generated version id is not a safe single path segment");
+        return NO;
+    }
+    NSString *embeddedMc = minecraftVersion;
+    NSString *loaderName = validateEmbedded ? @"Embedded" : @"Vanilla";
+    if (validateEmbedded) {
+        NSString *validatedMc = nil, *validatedLoader = nil, *validatedLoaderVersion = nil;
+        if (![self validateEmbeddedVersionJson:versionJson
+                             minecraftVersion:minecraftVersion
+                                    embeddedMc:&validatedMc
+                                        loader:&validatedLoader
+                                 loaderVersion:&validatedLoaderVersion
+                                         error:error]) {
+            return NO;
+        }
+        embeddedMc = validatedMc;
+        loaderName = validatedLoader;
+    } else {
+        if (![versionJson isKindOfClass:[NSDictionary class]]
+            || ![versionJson[@"id"] isEqual:versionId]
+            || ![versionJson[@"inheritsFrom"] isEqual:minecraftVersion]) {
+            if (error) *error = ModpackBootstrapError(4011, @"Vanilla shim version JSON is invalid");
+            return NO;
+        }
+    }
+    if (![versionJson[@"id"] isEqual:versionId]) {
+        if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+            @"Version JSON id (%@) does not match resolved version id (%@)", versionJson[@"id"], versionId]);
+        return NO;
+    }
+    const char *gameRoot = getenv("POJAV_GAME_DIR");
+    if (!gameRoot || gameRoot[0] == '\0') {
+        if (error) *error = ModpackBootstrapError(4011, @"POJAV_GAME_DIR is not set; cannot install version JSON");
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *versionDir = [NSString stringWithFormat:@"%s/versions/%@", gameRoot, versionId];
+    NSString *versionJsonPath = [versionDir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"%@.json", versionId]];
+    BOOL isDir = NO;
+    BOOL dirExisted = [fm fileExistsAtPath:versionDir isDirectory:&isDir];
+    if (dirExisted && !isDir) {
+        if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+            @"versions/%@ exists but is not a directory", versionId]);
+        return NO;
+    }
+    if (!dirExisted) {
+        NSError *createError = nil;
+        if (![fm createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:&createError]) {
+            if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+                @"Unable to create version dir: %@", createError.localizedDescription ?: @"unknown"]);
+            return NO;
+        }
+        self.createdVersionJsonDir = versionDir;
+    }
+    if ([fm fileExistsAtPath:versionJsonPath]) {
+        NSDictionary *existing = parseJSONFromFile(versionJsonPath);
+        NSString *existingId = [existing[@"id"] isKindOfClass:[NSString class]] ? existing[@"id"] : nil;
+        BOOL existingValid = existing && !existing[@"NSErrorObject"] && [existingId isEqualToString:versionId];
+        NSError *existingValidationError = nil;
+        if (existingValid && validateEmbedded) {
+            NSString *existingMc = nil, *existingLoader = nil, *existingLoaderVersion = nil;
+            existingValid = [self validateEmbeddedVersionJson:existing
+                                             minecraftVersion:minecraftVersion
+                                                    embeddedMc:&existingMc
+                                                        loader:&existingLoader
+                                                 loaderVersion:&existingLoaderVersion
+                                                         error:&existingValidationError];
+        } else if (existingValid) {
+            existingValid = [existing[@"inheritsFrom"] isEqualToString:minecraftVersion]
+                && [existing[@"type"] isKindOfClass:[NSString class]];
+        }
+        if (existingValid) {
+            // 共享版本已完整存在：复用，不算本次产物（失败清理不得删除）。
+            self.createdVersionJsonDir = nil;
+            NSLog(@"[ModpackImport] %@ version already installed, reusing shared %@",
+                  validateEmbedded ? @"Embedded" : @"Vanilla shim", versionJsonPath);
+            return YES;
+        }
+        if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+            @"Refusing to overwrite existing shared version JSON at %@ (invalid or id mismatch): %@",
+            versionJsonPath, existingValidationError.localizedDescription ?: @"id mismatch/unreadable"]);
+        return NO;
+    }
+    self.createdVersionJsonFilePath = versionJsonPath;
+    NSError *serializeError = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:versionJson
+                                                   options:NSJSONWritingPrettyPrinted
+                                                     error:&serializeError];
+    if (!data) {
+        if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+            @"Unable to serialize version JSON: %@", serializeError.localizedDescription ?: @"unknown"]);
+        return NO;
+    }
+    NSError *writeError = nil;
+    if (![data writeToFile:versionJsonPath options:NSDataWritingAtomic error:&writeError]) {
+        if (error) *error = ModpackBootstrapError(4011, [NSString stringWithFormat:
+            @"Unable to write version JSON: %@", writeError.localizedDescription ?: @"unknown"]);
+        return NO;
+    }
+    NSLog(@"[ModpackImport] %@ version JSON installed: %@ (loader=%@, mc=%@, no installer)",
+          validateEmbedded ? @"Embedded" : @"Vanilla shim", versionJsonPath, loaderName, embeddedMc);
+    return YES;
 }
 
 - (nullable NSDictionary *)parseManifestModpack:(UZKArchive *)archive manifestData:(NSData *)manifestData filePath:(NSString *)filePath error:(NSError **)error {
@@ -902,6 +1549,7 @@ static BOOL ame269_sMigrationRunning = NO;
     }
     // Task 5.9：重置取消清理跟踪状态
     self.createdVersionJsonDir = nil;
+    self.createdVersionJsonFilePath = nil;
     self.currentTmpInstallerPath = nil;
 
     NSString *filePath = modpackInfo[@"filePath"];
@@ -1114,21 +1762,101 @@ static BOOL ame269_sMigrationRunning = NO;
     NSString *loader = modpackInfo[@"loader"];
     NSString *loaderVersion = modpackInfo[@"loaderVersion"];
     NSString *minecraftVersion = modpackInfo[@"minecraftVersion"];
+    NSDictionary *embeddedVersionJson = [modpackInfo[@"embeddedVersionJson"] isKindOfClass:[NSDictionary class]]
+        ? modpackInfo[@"embeddedVersionJson"] : nil;
+    BOOL isEmbeddedBootstrap = embeddedVersionJson != nil;
+    BOOL isVanillaLoader = ModpackLoaderIsVanilla(loader);
     NSString *versionId = [self versionIdForModpack:modpackInfo];
 
-    NSError *loaderError = nil;
-    BOOL loaderSuccess = [self installModLoader:loader
-                                 loaderVersion:loaderVersion
-                                minecraftVersion:minecraftVersion
-                                       versionId:versionId
-                                   gameDirAbsolute:gameDirAbsolute
-                                          error:&loaderError];
-    if (!loaderSuccess) {
-        // 加载器安装失败不阻断 (用户可能已经手动安装)
-        NSLog(@"[ModpackImport] Loader installation failed (user may have already installed): %@", loaderError.localizedDescription);
+    // 版本 id 必须可定位到真实 version JSON。空 id（缺 minecraft 版本）不再
+    // 兜底成 versions/-<hash> 幽灵目录后继续注册成功。
+    if (![versionId isKindOfClass:[NSString class]] || versionId.length == 0) {
+        NSError *versionIdError = [NSError errorWithDomain:@"ModpackImportError"
+                                                      code:4005
+                                                  userInfo:@{NSLocalizedDescriptionKey: localize(@"i18n_str_559", nil)}];
+        NSLog(@"[ModpackImport] Abort: resolved version id is empty (loader=%@, mc=%@)",
+              loader ?: @"(nil)", minecraftVersion ?: @"(nil)");
+        if (error) *error = versionIdError;
         [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusFailed];
-        [manager updateTaskWithId:taskId stageAtIndex:3 progress:0.0 message:loaderError.localizedDescription];
+        [manager updateTaskWithId:taskId stageAtIndex:3 progress:0.0 message:versionIdError.localizedDescription];
+        [manager updateTaskWithId:taskId error:versionIdError];
+        [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:YES];
+        return NO;
+    }
+
+    if (isEmbeddedBootstrap) {
+        // 包内自描述 bootstrap（lwjgl3ify relaucher version.json）：写共享
+        // versions/<id>/<id>.json 后直接进入完整下载；跳过 Forge installer
+        // （该 JSON 已含 mainClass/arguments/libraries/downloads/assets）。
+        NSError *embeddedError = nil;
+        BOOL embeddedOK = [self installEmbeddedVersionJson:embeddedVersionJson
+                                                  versionId:versionId
+                                           minecraftVersion:minecraftVersion
+                                                      error:&embeddedError];
+        if (!embeddedOK) {
+            if ([self checkCancelledWithError:error]) {
+                [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:NO];
+                return NO;
+            }
+            NSLog(@"[ModpackImport] Embedded version install failed, aborting import: %@",
+                  embeddedError.localizedDescription ?: @"(no error object)");
+            [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusFailed];
+            [manager updateTaskWithId:taskId stageAtIndex:3 progress:0.0 message:embeddedError.localizedDescription];
+            if (embeddedError) [manager updateTaskWithId:taskId error:embeddedError];
+            if (error && embeddedError) *error = embeddedError;
+            [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:YES];
+            return NO;
+        }
+        [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusCompleted];
+    } else if (isVanillaLoader) {
+        // Vanilla 无加载器可装：写 {id, inheritsFrom, type} shim 到包唯一
+        // versions/<mc>-vanilla-<hash8>/，真实原版父 JSON 由阶段4的
+        // ensureParentVersionExists 拉取。绝不调用 installModLoader。
+        NSError *shimError = nil;
+        BOOL shimOK = [self installVanillaShimVersionJson:minecraftVersion
+                                                versionId:versionId
+                                                    error:&shimError];
+        if (!shimOK) {
+            if ([self checkCancelledWithError:error]) {
+                [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:NO];
+                return NO;
+            }
+            NSLog(@"[ModpackImport] Vanilla shim install failed, aborting import: %@",
+                  shimError.localizedDescription ?: @"(no error object)");
+            [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusFailed];
+            [manager updateTaskWithId:taskId stageAtIndex:3 progress:0.0 message:shimError.localizedDescription];
+            if (shimError) [manager updateTaskWithId:taskId error:shimError];
+            if (error && shimError) *error = shimError;
+            [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:YES];
+            return NO;
+        }
+        NSLog(@"[ModpackImport] Vanilla modpack: shim version id %@ (loader stage skipped)", versionId);
+        [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusSkipped];
     } else {
+        NSError *loaderError = nil;
+        BOOL loaderSuccess = [self installModLoader:loader
+                                     loaderVersion:loaderVersion
+                                    minecraftVersion:minecraftVersion
+                                           versionId:versionId
+                                       gameDirAbsolute:gameDirAbsolute
+                                              error:&loaderError];
+        if (!loaderSuccess) {
+            if ([self checkCancelledWithError:error]) {
+                [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:NO];
+                return NO;
+            }
+            // 真正加载器安装失败：导入必须失败（旧实现仅警告后继续注册 profile，
+            // 产生指向占位/缺失 JSON 的实例）。错误经 error 原样上抛，半成品由
+            // 既有 cleanup 清理（实例目录 / 本次写入的版本 JSON / installer jar）。
+            NSLog(@"[ModpackImport] Loader installation failed, aborting import: %@",
+                  loaderError.localizedDescription ?: @"(no error object)");
+            [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusFailed];
+            [manager updateTaskWithId:taskId stageAtIndex:3 progress:0.0 message:loaderError.localizedDescription];
+            if (loaderError) [manager updateTaskWithId:taskId error:loaderError];
+            if (error && loaderError) *error = loaderError;
+            [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:YES];
+            return NO;
+        }
         [manager updateTaskWithId:taskId stageAtIndex:3 status:PLTaskStageStatusCompleted];
     }
 
@@ -1145,12 +1873,19 @@ static BOOL ame269_sMigrationRunning = NO;
     NSError *versionDLError = nil;
     BOOL versionDLOK = [self ensureCompleteVersionInstalled:versionId
                                           minecraftVersion:minecraftVersion
+                                            selfContained:isEmbeddedBootstrap
                                                  progress:progress
                                                     error:&versionDLError];
     if (!versionDLOK) {
-        NSLog(@"[ModpackImport] Warning: Full version download failed: %@", versionDLError.localizedDescription);
-        // 不阻断导入：用户可能已手动下载过原版文件，或者后续启动时按需下载
-        // 但要把失败信息记入 failedFiles 让用户知晓
+        if ([self checkCancelledWithError:error]) {
+            [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:NO];
+            return NO;
+        }
+        // 本体（游戏 JSON/库/资源）下载失败 = 导入失败：不得继续写 profile
+        // 注册一个启动必崩的实例。错误原样上抛，半成品走既有 cleanup。
+        NSLog(@"[ModpackImport] Full version download failed, aborting import: %@",
+              versionDLError.localizedDescription ?: @"(no error object)");
+        // 失败文件明细仍记入 failedFiles 供 UI/日志展示
         @synchronized(self) {
             [self.failedFilesInternal addObject:@{
                 @"fileName": [NSString stringWithFormat:localize(@"i18n_str_540", nil), versionId],
@@ -1161,9 +1896,12 @@ static BOOL ame269_sMigrationRunning = NO;
         }
         [manager updateTaskWithId:taskId stageAtIndex:4 status:PLTaskStageStatusFailed];
         [manager updateTaskWithId:taskId stageAtIndex:4 progress:0.0 message:versionDLError.localizedDescription];
-    } else {
-        [manager updateTaskWithId:taskId stageAtIndex:4 status:PLTaskStageStatusCompleted];
+        if (versionDLError) [manager updateTaskWithId:taskId error:versionDLError];
+        if (error && versionDLError) *error = versionDLError;
+        [self cleanupAbortedImportWithGameDir:gameDirAbsolute mainTaskFailed:YES];
+        return NO;
     }
+    [manager updateTaskWithId:taskId stageAtIndex:4 status:PLTaskStageStatusCompleted];
 
     // 取消检查点
     if ([self checkCancelledWithError:error]) {
@@ -1235,10 +1973,26 @@ static BOOL ame269_sMigrationRunning = NO;
 
     // 第 5 步: 持久化整合包元信息
     NSMutableDictionary *savedModpack = [modpackInfo mutableCopy];
+    // embeddedVersionJson 只用于本次安装；不写入 NSUserDefaults（体积大且无消费方）
+    [savedModpack removeObjectForKey:@"embeddedVersionJson"];
     savedModpack[@"gameDirAbsolute"] = gameDirAbsolute;
     savedModpack[@"gameDirRelative"] = gameDirRelative;
     savedModpack[@"profileName"] = profileName;
-    savedModpack[@"versionId"] = versionId;
+    if (isVanillaLoader || isEmbeddedBootstrap) {
+        // 两条新路径的 versionId 已包唯一（内嵌 id/vanilla shim + 稳定 hash）：
+        // 只有版本目录由本次新建时才记入 versionId 供 deleteModpack 清理；
+        // 复用既有同 id 目录则不记，避免误删非本次产物/其他实例共享目录。
+        if (self.createdVersionJsonDir.length > 0) {
+            savedModpack[@"versionId"] = versionId;
+            NSLog(@"[ModpackImport] %@ owns newly-created version %@ (tracked for deletion)",
+                  isEmbeddedBootstrap ? @"Embedded bootstrap" : @"Vanilla shim", versionId);
+        } else {
+            NSLog(@"[ModpackImport] %@ reused existing version %@ (not tracked for deletion)",
+                  isEmbeddedBootstrap ? @"Embedded bootstrap" : @"Vanilla shim", versionId);
+        }
+    } else {
+        savedModpack[@"versionId"] = versionId;
+    }
     savedModpack[@"importDate"] = [self iso8601StringFromDate:[NSDate date]];
     [self saveImportedModpack:savedModpack];
     // ★ Task473（上游 createIsolationForModPack 同构）：整合包导入成功即强制
@@ -1315,6 +2069,11 @@ static BOOL ame269_sMigrationRunning = NO;
         [fm removeItemAtPath:self.createdVersionJsonDir error:nil];
         self.createdVersionJsonDir = nil;
     }
+    // 目录原本已存在时只摘本次新建的 JSON 文件，保留既有共享版本目录/文件。
+    if (self.createdVersionJsonFilePath.length > 0) {
+        [fm removeItemAtPath:self.createdVersionJsonFilePath error:nil];
+        self.createdVersionJsonFilePath = nil;
+    }
     if (self.currentTmpInstallerPath.length > 0) {
         [fm removeItemAtPath:self.currentTmpInstallerPath error:nil];
         self.currentTmpInstallerPath = nil;
@@ -1331,15 +2090,37 @@ static BOOL ame269_sMigrationRunning = NO;
 }
 
 /// 根据 modpackInfo 计算 lastVersionId
-/// Task 5.6（P1）：versionId 唯一化——基础 id 追加整合包短 hash 后缀（8 位 hex），
+/// Task 5.6（P1）：加载器版本 id 唯一化——基础 id 追加整合包短 hash 后缀（8 位 hex），
 /// 消除多整合包间及与单独安装加载器的版本 JSON 物理覆盖。
 ///（旧实现：导入两个相同 loader+MC 版本的整合包时 versionId 相同，
 ///  versions/<id>/<id>.json 后者覆盖前者，先导入的整合包启动错乱；
 ///  profile lastVersionId 由 createProfileForModpack 同步指向本 id，无需额外处理。）
+/// Vanilla：versionId = <minecraftVersion>-vanilla-<hash8>，由本文件写入
+/// {id, inheritsFrom, type} shim JSON；真实原版父 JSON 仍在 versions/<mc>/<mc>.json，
+/// 由 ensureParentVersionExists 拉取，绝不由本整合包删除。
+/// 包内 bootstrap：versionId = safe(embedded id)-<hash8>，hash 输入 name|version|mc。
+/// 两条新路径的 hash 均用 FNV-1a 32（非 NSString.hash），跨启动/跨重导入稳定，
+/// 且同栈不同包（如 GTNH 2.9.1/2.9.2）不会共用 versionId 导致 Task474 payload 互串。
 - (NSString *)versionIdForModpack:(NSDictionary *)modpackInfo {
     NSString *loader = modpackInfo[@"loader"];
     NSString *loaderVersion = modpackInfo[@"loaderVersion"];
     NSString *minecraftVersion = modpackInfo[@"minecraftVersion"];
+    NSString *packageHash = ModpackStablePackageKeyHash(modpackInfo);
+
+    // 包内自描述 bootstrap：内嵌 id 只编码 loader/MC/lwjgl3ify 栈，必须再拼包级
+    // 稳定 hash，否则同栈不同包共享 versions/<id> 与 Task474 payload 目录。
+    NSDictionary *embeddedVersionJson = [modpackInfo[@"embeddedVersionJson"] isKindOfClass:[NSDictionary class]]
+        ? modpackInfo[@"embeddedVersionJson"] : nil;
+    if (embeddedVersionJson) {
+        NSString *embeddedId = embeddedVersionJson[@"id"];
+        if (!ModpackIsSafePathSegment(embeddedId)) return @"";
+        return ModpackVersionIdWithSuffix(embeddedId, packageHash);
+    }
+
+    if (ModpackLoaderIsVanilla(loader)) {
+        if (!ModpackIsSafePathSegment(minecraftVersion)) return @"";
+        return ModpackVersionIdWithSuffix([minecraftVersion stringByAppendingString:@"-vanilla"], packageHash);
+    }
 
     NSString *baseId = nil;
     if ([loader isEqualToString:@"Fabric"]) {
@@ -2694,7 +3475,33 @@ if (hasRealFileName) {
     NSString *versionDir = mainVersionDir;
     NSString *versionJsonPath = [versionDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", versionId]];
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:nil];
+    BOOL versionDirIsDir = NO;
+    BOOL versionDirExisted = [fm fileExistsAtPath:versionDir isDirectory:&versionDirIsDir];
+    BOOL versionJsonExisted = [fm fileExistsAtPath:versionJsonPath];
+    if (versionDirExisted && !versionDirIsDir) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"ModpackImportError" code:1003
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:
+                                         @"versions/%@ exists but is not a directory", versionId]}];
+        }
+        return NO;
+    }
+    if (!versionDirExisted) {
+        NSError *createDirError = nil;
+        if (![fm createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:&createDirError]) {
+            if (error) {
+                *error = [NSError errorWithDomain:@"ModpackImportError" code:1003
+                                         userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:
+                                             @"Unable to create version dir: %@", createDirError.localizedDescription ?: @"unknown"]}];
+            }
+            return NO;
+        }
+        // 只跟踪本次新建的版本目录；目录原本已存在时绝不整删（共享版本保护）。
+        self.createdVersionJsonDir = versionDir;
+    } else if (!versionJsonExisted) {
+        // 目录原本存在但 JSON 由本次写入：失败只摘本次 JSON，保留目录与既有文件。
+        self.createdVersionJsonFilePath = versionJsonPath;
+    }
 
     // Fabric/Quilt: 直接从 meta API 拉 profile json
     if ([loader isEqualToString:@"Fabric"] || [loader isEqualToString:@"Quilt"]) {
@@ -2789,6 +3596,8 @@ if (hasRealFileName) {
     // 下载 installer.jar 到临时目录
     NSString *tmpInstallerPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
                                   [NSString stringWithFormat:@"%@-installer.jar", versionId]];
+    // Task 5.9 清理链补挂点：中断时（含异常路径）由 cleanup 摘除临时 installer。
+    self.currentTmpInstallerPath = tmpInstallerPath;
 
     NSString *installerDisplayName = [NSString stringWithFormat:@"%@ %@ installer", loader, loaderVersion];
     // Phase 3：底层下载改由 PLDownloadClient 接管（rawTask=nil），镜像候选按 ModLoader
@@ -2866,6 +3675,7 @@ if (hasRealFileName) {
 
     // 清理临时 installer.jar
     [[NSFileManager defaultManager] removeItemAtPath:tmpInstallerPath error:nil];
+    self.currentTmpInstallerPath = nil;
 
     if (!installSuccess) {
         NSLog(@"[ModpackImport] %@ direct install failed, falling back to placeholder JSON: %@", loader, installError.localizedDescription);
@@ -2909,8 +3719,11 @@ if (hasRealFileName) {
 /// 2. 创建 MinecraftResourceDownloadTask 触发完整版本下载（libraries + assets），
 ///    downloadVersion: 内部会处理 inheritsFrom，对已存在且 SHA1 正确的文件自动跳过
 /// 3. 用 KVO + dispatch_semaphore 同步等待下载完成，向上层报告进度
+/// selfContained=YES（包内 bootstrap 已含完整 downloads/libraries/assetIndex）时
+/// 跳过父版本 JSON 拉取；Fabric/Forge/Vanilla 路径仍按原逻辑确保父版本存在。
 - (BOOL)ensureCompleteVersionInstalled:(NSString *)versionId
                        minecraftVersion:(NSString *)minecraftVersion
+                         selfContained:(BOOL)selfContained
                               progress:(void (^_Nullable)(double progress, NSString *stageMessage))progress
                                  error:(NSError **)error {
     if (!versionId || versionId.length == 0) {
@@ -2922,11 +3735,13 @@ if (hasRealFileName) {
         return NO;
     }
 
-    NSLog(@"[ModpackImport] Ensuring complete version is installed: %@ (parent version: %@)", versionId, minecraftVersion ?: @"(none)");
+    NSLog(@"[ModpackImport] Ensuring complete version is installed: %@ (parent version: %@, selfContained: %d)",
+          versionId, minecraftVersion ?: @"(none)", selfContained);
 
     // 第 1 步：确保父版本 JSON 存在（仅当 loader version JSON 含 inheritsFrom 时需要）
-    // 这里无条件调用 ensureParentVersionExists:，它内部会检查 JSON 是否已存在并跳过。
-    if (minecraftVersion.length > 0) {
+    // 内嵌自描述 bootstrap 无 inheritsFrom，父 JSON 不是必需项，跳过避免无谓的
+    // 1.7.10 原版元数据拉取；其余路径保持原行为（内部会检查 JSON 已存在并跳过）。
+    if (!selfContained && minecraftVersion.length > 0) {
         NSError *parentError = nil;
         BOOL parentOK = [ForgeDirectInstaller ensureParentVersionExists:minecraftVersion error:&parentError];
         if (!parentOK) {
@@ -2943,6 +3758,10 @@ if (hasRealFileName) {
     // 不注册到 DownloadTaskManager（整合包导入已有自己的进度卡片，避免重复显示）
     MinecraftResourceDownloadTask *downloader = [MinecraftResourceDownloadTask new];
     downloader.maxRetryCount = 3;
+    // 整合包导入链：profile 由 importModpack 成功收尾统一注册。禁止 downloadVersion:
+    // 的 Task302 预登记，否则加载器/本体下载失败会留下指向空版本的幽灵实例
+    // （默认 NO，常规原版/手动下载链的预登记语义不变）。
+    downloader.suppressUpfrontProfileRegistration = YES;
 
     // 同步等待：用轮询检查 progress.finished，避免 KVO 悬空问题
     // （downloadVersion: 内部的 prepareForDownload 会重建 self.progress，
@@ -2982,8 +3801,9 @@ if (hasRealFileName) {
             downloadSucceeded = !currentProg.cancelled;
             break;
         }
-        // 检查取消信号
-        if (self.cancelled) {
+        // 检查取消信号（同步主任务状态；轮询期间用户取消必须立刻终止，
+        // 不能等 30 分钟超时，也不能把取消误报为下载失败）
+        if ([self checkCancelledWithError:nil]) {
             if (currentProg) [currentProg cancel];
             break;
         }
@@ -2992,6 +3812,10 @@ if (hasRealFileName) {
 
     // 最终状态检查
     NSProgress *finalProg = downloader.progress;
+    if ([self checkCancelledWithError:error]) {
+        if (finalProg && !finalProg.finished) [finalProg cancel];
+        return NO;
+    }
     if (finalProg && finalProg.finished && !finalProg.cancelled) {
         downloadSucceeded = YES;
     } else if (finalProg && !finalProg.finished) {
@@ -3005,6 +3829,9 @@ if (hasRealFileName) {
         return NO;
     }
 
+    if ([self checkCancelledWithError:error]) {
+        return NO;
+    }
     @synchronized(self) {
         if (errorOccurred) {
             if (error) {
@@ -3017,6 +3844,9 @@ if (hasRealFileName) {
     }
 
     if (!downloadSucceeded) {
+        if ([self checkCancelledWithError:error]) {
+            return NO;
+        }
         if (error) {
             *error = [NSError errorWithDomain:@"ModpackImportError"
                                          code:4007
@@ -3134,6 +3964,7 @@ if (hasRealFileName) {
                                         error:(NSError **)error {
     NSString *name = modpackInfo[@"name"];
     NSString *modpackId = modpackInfo[@"id"];
+    NSDictionary *embeddedJavaVersion = ModpackEmbeddedJavaVersion(modpackInfo);
 
     // Task269：复用已有实例——更新原 profile（保键名/保留未知字段），绝不新建 "(2)"。
     // 与 importModpackInner 头部的复用改写成对：id 已换成已有实例的文件夹 id，
@@ -3145,7 +3976,10 @@ if (hasRealFileName) {
         ame269_prof[@"gameDir"] = gameDirRelative;
         ame269_prof[@"type"] = @"modpack";
         NSString *ame269_mcVersion = modpackInfo[@"minecraftVersion"];
-        if (ame269_mcVersion.length > 0) {
+        if (embeddedJavaVersion) {
+            // 包内 bootstrap 的 javaVersion 原样采纳（GTNH 为 25；不按 MC 1.7.10 猜 8）
+            ame269_prof[@"javaVersion"] = embeddedJavaVersion;
+        } else if (ame269_mcVersion.length > 0) {
             NSInteger ame269_javaMajor = [self javaMajorVersionForMC:ame269_mcVersion];
             ame269_prof[@"javaVersion"] = @{@"component": @"java-runtime", @"majorVersion": @(ame269_javaMajor)};
         }
@@ -3190,7 +4024,10 @@ if (hasRealFileName) {
     // MC 1.18+ 需要 Java 17，1.20.5+ 需要 Java 21，1.16.5- 用 Java 8
     // 不写此字段时启动器可能用默认 Java 8 启动 MC 1.18+ 导致崩溃
     NSString *mcVersion = modpackInfo[@"minecraftVersion"];
-    if (mcVersion.length > 0) {
+    if (embeddedJavaVersion) {
+        // 嵌入式 bootstrap 自述 Java 版本优先（component/majorVersion 均来自 JSON）
+        profile[@"javaVersion"] = embeddedJavaVersion;
+    } else if (mcVersion.length > 0) {
         NSInteger javaMajor = [self javaMajorVersionForMC:mcVersion];
         profile[@"javaVersion"] = @{
             @"component": @"java-runtime",
