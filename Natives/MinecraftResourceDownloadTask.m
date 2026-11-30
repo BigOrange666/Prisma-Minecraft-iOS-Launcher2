@@ -320,6 +320,8 @@ static void ame428_dropAllPending(void) {
     self.progressList = [NSMutableArray new];
     // 阶段5修复：初始化失败文件列表（参照 FCL 的失败汇总机制）
     self.failedFiles = [NSMutableArray new];
+    // 默认保留下载前 profile 预登记；整合包导入链在调用点显式置 YES。
+    self.suppressUpfrontProfileRegistration = NO;
     return self;
 }
 
@@ -847,15 +849,42 @@ static void ame428_dropAllPending(void) {
     for (NSDictionary *library in self.metadata[@"libraries"]) {
         NSString *name = library[@"name"];
 
-        NSMutableDictionary *artifact = library[@"downloads"][@"artifact"];
-        if (artifact == nil && [name containsString:@":"]) {
-            NSLog(@"[MCDL] Unknown artifact object for %@, attempting to generate one", name);
-            artifact = [[NSMutableDictionary alloc] init];
-            NSString *prefix = library[@"url"] == nil ? @"https://libraries.minecraft.net/" : [library[@"url"] stringByReplacingOccurrencesOfString:@"http://" withString:@"https://"];
+        // 嵌入版 JSON 的 artifact 常见只有 url/sha1/size 而无 path（Forge universal、
+        // forgePatches、scala、LWJGL 等 159 项）。Java 端 Tools.artifactToPath 在
+        // artifact.path 缺失时按 Maven name 推导同一路径；此处同步补 path，避免
+        // 落盘成 libraries/(null)。classifier 不参与路径（与 Java 端保持同构）。
+        id rawArtifact = library[@"downloads"][@"artifact"];
+        NSMutableDictionary *artifact = [rawArtifact isKindOfClass:[NSDictionary class]]
+            ? [rawArtifact mutableCopy] : nil;
+        BOOL artifactPathMissing = ![artifact[@"path"] isKindOfClass:[NSString class]]
+            || [artifact[@"path"] length] == 0;
+        if ((artifact == nil || artifactPathMissing) && [name containsString:@":"]) {
+            NSLog(@"[MCDL] Artifact path missing for %@, generating from Maven name", name);
+            if (artifact == nil) artifact = [[NSMutableDictionary alloc] init];
             NSArray *libParts = [name componentsSeparatedByString:@":"];
-            artifact[@"path"] = [NSString stringWithFormat:@"%1$@/%2$@/%3$@/%2$@-%3$@.jar", [libParts[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"], libParts[1], libParts[2]];
-            artifact[@"url"] = [NSString stringWithFormat:@"%@%@", prefix, artifact[@"path"]];
-            artifact[@"sha1"] = library[@"checksums"][0];
+            if (artifactPathMissing && libParts.count >= 3) {
+                id rawBaseURL = library[@"url"];
+                NSString *prefix = ([rawBaseURL isKindOfClass:[NSString class]] && [rawBaseURL length] > 0)
+                    ? [rawBaseURL stringByReplacingOccurrencesOfString:@"http://" withString:@"https://"]
+                    : @"https://libraries.minecraft.net/";
+                artifact[@"path"] = [NSString stringWithFormat:@"%1$@/%2$@/%3$@/%2$@-%3$@.jar",
+                                     [libParts[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"],
+                                     libParts[1], libParts[2]];
+                if (![artifact[@"url"] isKindOfClass:[NSString class]] || [artifact[@"url"] length] == 0) {
+                    artifact[@"url"] = [NSString stringWithFormat:@"%@%@", prefix, artifact[@"path"]];
+                }
+                if (![artifact[@"sha1"] isKindOfClass:[NSString class]] || [artifact[@"sha1"] length] == 0) {
+                    NSArray *checksums = [library[@"checksums"] isKindOfClass:[NSArray class]]
+                        ? library[@"checksums"] : nil;
+                    if (checksums.count > 0 && [checksums[0] isKindOfClass:[NSString class]]) {
+                        artifact[@"sha1"] = checksums[0];
+                    }
+                }
+            }
+        }
+        if (![artifact[@"path"] isKindOfClass:[NSString class]] || [artifact[@"path"] length] == 0) {
+            NSLog(@"[MCDL] Skipping library with unresolvable artifact path: %@", name);
+            continue;
         }
 
         NSString *path = [NSString stringWithFormat:@"%s/libraries/%@", getenv("POJAV_GAME_DIR"), artifact[@"path"]];
@@ -1157,7 +1186,13 @@ static void ame428_dropAllPending(void) {
     // 立即可见可删）。守卫：①latest-* 元数据二次解析阶段不登记（此刻
     // id 尚未定型）②同名 profile 已存在不覆盖（防误写用户定制）③已有
     // profile 引用该版本（lastVersionId 命中）不重复登记。
-    {
+    // ★ 整合包导入链（suppressUpfrontProfileRegistration=YES）例外：profile
+    //   必须由 importModpack 成功收尾统一注册——预登记会在加载器/本体下载
+    //   失败时留下指向无 JSON 版本的幽灵实例。默认 NO 保持常规下载语义。
+    if (self.suppressUpfrontProfileRegistration) {
+        NSLog(@"[MCDL] Upfront profile registration suppressed (modpack import owns registration): %@",
+              version[@"id"]);
+    } else {
         NSString *ame302_vid = version[@"id"];
         if ([ame302_vid isKindOfClass:NSString.class] && ame302_vid.length > 0
             && ![ame302_vid hasPrefix:@"latest-"]) {
