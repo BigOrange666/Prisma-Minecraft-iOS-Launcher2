@@ -993,6 +993,39 @@ static NSDictionary *ame478_jsonDictFromFile(NSString *path) {
     return [ame478_obj isKindOfClass:[NSDictionary class]] ? ame478_obj : nil;
 }
 
+/// 有界同步抓取：资源补齐与启动前置修复专用。旧实现用
+/// `dataWithContentsOfURL:`（无超时 → 网络异常时启动线程可被无限期挂住，
+/// 表现为黑屏无加载且 JVM 从未创建）。此处强制 request/resource 超时 +
+/// 信号量硬上界，超时即放弃并交给后续流程。
+static NSData *ame225_fetchBounded(NSString *urlString, NSTimeInterval timeout) {
+    NSURL *ame225_url = [NSURL URLWithString:urlString];
+    if (!ame225_url || timeout <= 0) return nil;
+    NSURLSessionConfiguration *ame225_cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    ame225_cfg.timeoutIntervalForRequest = timeout;
+    ame225_cfg.timeoutIntervalForResource = timeout;
+    NSURLSession *ame225_session = [NSURLSession sessionWithConfiguration:ame225_cfg];
+    dispatch_semaphore_t ame225_sem = dispatch_semaphore_create(0);
+    __block NSData *ame225_result = nil;
+    NSURLSessionDataTask *ame225_task = [ame225_session dataTaskWithURL:ame225_url
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            if (error == nil && data.length > 0 &&
+                [response isKindOfClass:NSHTTPURLResponse.class] &&
+                [(NSHTTPURLResponse *)response statusCode] == 200) {
+                ame225_result = data;
+            }
+            dispatch_semaphore_signal(ame225_sem);
+        }];
+    [ame225_task resume];
+    long ame225_wait = dispatch_semaphore_wait(ame225_sem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeout + 2.0) * NSEC_PER_SEC)));
+    if (ame225_wait != 0) {
+        NSLog(@"[AssetsHeal] Task227 bounded fetch timed out (%.0fs): %@", timeout, urlString);
+    }
+    [ame225_task cancel];
+    [ame225_session finishTasksAndInvalidate];
+    return ame225_result;
+}
+
 static int ame225_healMissingAssets(NSString *versionId) {
     if (versionId.length == 0) return 0;
     const char *gameRootC = getenv("POJAV_GAME_DIR");
@@ -1112,16 +1145,14 @@ static int ame225_healMissingAssets(NSString *versionId) {
         NSURL *ame227_mirrorURL = [NSURL URLWithString:[NSString stringWithFormat:
             @"https://bmclapi2.bangbang93.com/assets/%@/%@", ame227_two, ame227_hash]];
         if (assetURL == nil) continue;
-        NSError *err = nil;
-        NSData *data = [NSData dataWithContentsOfURL:assetURL
-                                         options:NSDataReadingMappedIfSafe
-                                           error:&err];
-        if (data.length == 0 && ame227_mirrorURL != nil) {
-            NSLog(@"[AssetsHeal] Task227 primary fetch failed (%@) -- retrying via bmclapi mirror", err.localizedDescription ?: @"?");
-            err = nil;
-            data = [NSData dataWithContentsOfURL:ame227_mirrorURL
-                                     options:NSDataReadingMappedIfSafe
-                                       error:&err];
+        // Task227 根修（黑屏无加载实锚）：旧 dataWithContentsOfURL: 无超时，
+        // 2 个缺失对象在 SSL 失败/镜像挂起时会把启动线程无限期卡在 JVM 之前。
+        // 改走有界抓取（6s/请求 + 硬上界 8s），预算内失败即放行启动。
+        NSData *data = ame225_fetchBounded(assetURL.absoluteString, 6.0);
+        if (data.length == 0 && ame227_mirrorURL != nil
+            && [NSDate.date compare:deadline] != NSOrderedDescending) {
+            NSLog(@"[AssetsHeal] Task227 primary fetch failed -- retrying via bmclapi mirror");
+            data = ame225_fetchBounded(ame227_mirrorURL.absoluteString, 6.0);
         }
         if (data.length > 0) {
             NSString *dst = [gameRoot stringByAppendingPathComponent:m[@"rel"]];
@@ -1139,8 +1170,7 @@ static int ame225_healMissingAssets(NSString *versionId) {
                 healed++;
             }
         } else {
-            NSLog(@"[AssetsHeal] Task227 download failed for %@ via both primary+mirror (%@)", m[@"name"],
-                  err.localizedDescription ?: @"unknown");
+            NSLog(@"[AssetsHeal] Task227 download failed for %@ via both primary+mirror", m[@"name"]);
         }
     }
     NSLog(@"[AssetsHeal] Task225 healed %d/%lu missing object(s)", healed, (unsigned long)missing.count);
@@ -5234,6 +5264,10 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     PUSH_MARGV_FORMAT(@"-XX:ErrorFile=%@/hs_err_pid%%p.log", @(getenv("POJAV_HOME")));
 
     setenv("INTERNAL_JLI_PATH", (isJava8 ? libjlipath8 : libjlipath11).UTF8String, 1);
+    // 诊断锚点（dyld 卡死判别）：dlopen 若在 dyld 内部挂住，后续日志全部消失；
+    // 有 "dlopen JLI begin" 无 "dlopen JLI OK" 即可判定卡在 libjvm 加载阶段，
+    // 而非前置修复/参数构造。
+    NSLog(@"[Init] dlopen JLI begin: %s", getenv("INTERNAL_JLI_PATH"));
     void* libjli = dlopen(getenv("INTERNAL_JLI_PATH"), RTLD_GLOBAL);
 
     if (!libjli) {
@@ -5243,6 +5277,7 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         showDialog(localize(@"Error", nil), @(error));
         return 1;
     }
+    NSLog(@"[Init] dlopen JLI OK");
 
     // Setup Caciocavallo
     PUSH_MARGV_LITERAL("-Djava.awt.headless=false");
