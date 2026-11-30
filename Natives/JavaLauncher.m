@@ -2568,6 +2568,13 @@ static BOOL ame158_repairMissingLibraries(NSDictionary *launchTarget, NSString *
         ? [launchGameDir stringByAppendingPathComponent:@"libraries"]
         : [@(ame158_gameDir) stringByAppendingPathComponent:@"libraries"];
     NSUInteger ame158_present = 0, ame158_repaired = 0, ame158_failed = 0, ame158_skipped = 0;
+    // 网络不可用时快速放行：库门是修复手段而非启动前置条件。旧实现会对每个
+    // 缺失库串行尝试 primary(20s)+bmclapi(20s)，Mojang 托管库（netty/realms/
+    // httpclient 等）在 SSL 失败环境下把启动拖到数分钟仍不建 JVM。此处：
+    //   · 单请求改 8s 有界抓取；首个库两路皆败即熔断，后续直接跳过；
+    //   · 整段 30s 总预算，超预算后不再发起新请求。
+    NSDate *ame158_deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+    BOOL ame158_networkDown = NO;
 
     for (NSDictionary *ame158_lib in ame158_libs) {
         if (![ame158_lib isKindOfClass:NSDictionary.class]) continue;
@@ -2612,12 +2619,19 @@ static BOOL ame158_repairMissingLibraries(NSDictionary *launchTarget, NSString *
                   ame158_name, ame158_dest.lastPathComponent);
             continue;
         }
+        if (ame158_networkDown) { ame158_skipped++; continue; }
+        if ([NSDate.date compare:ame158_deadline] == NSOrderedDescending) {
+            ame158_networkDown = YES;
+            NSLog(@"[JavaLauncher] Task158: repair budget exhausted -- skipping remaining missing libraries this launch");
+            ame158_skipped++;
+            continue;
+        }
         NSLog(@"[JavaLauncher] Task158: downloading missing library jar: %@", ame158_name);
-        NSData *ame158_blob = ame158_fetchSynchronous(ame158_url);
+        NSData *ame158_blob = ame225_fetchBounded(ame158_url, 8.0);
         if (!ame158_blob) {
             NSString *ame158_mirror = ame158_bmclapiMirror(ame158_url);
             if (ame158_mirror) {
-                ame158_blob = ame158_fetchSynchronous(ame158_mirror);
+                ame158_blob = ame225_fetchBounded(ame158_mirror, 8.0);
             }
         }
         if (ame158_blob) {
@@ -2632,6 +2646,7 @@ static BOOL ame158_repairMissingLibraries(NSDictionary *launchTarget, NSString *
             }
         }
         ame158_failed++;
+        ame158_networkDown = YES;   // 主站+镜像两路皆败：按网络不可用处理，后续库熔断跳过
         NSLog(@"[JavaLauncher] Task158: could NOT download missing library %@ -- classes in this jar will be absent (possible in-game NoClassDefFoundError)", ame158_name);
     }
 
