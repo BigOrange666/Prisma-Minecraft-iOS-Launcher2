@@ -833,6 +833,7 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
 @property (nonatomic, strong) ZL2SettingRowEnum *presetRow;
 @property (nonatomic, strong) ZL2SettingRowInput *customArgsRow;
 @property (nonatomic, strong) ZL2SettingRowInput *javaArgsRow;
+@property (nonatomic, strong) ZL2SettingRowSwitch *dyldBypassRow;
 @end
 
 @implementation ZL2GameSettingsPage
@@ -912,8 +913,21 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
     };
     self.javaArgsRow = javaArgsRow;
 
+    // dyld 库校验旁路（默认关闭；上游 c26262a5 结论 = 开启会在 iOS 16.2
+    // TrollStore 下卡死 dlopen(libjli)）。改动需完全重启 App 生效。
+    ZL2SettingRowSwitch *dyldBypassRow =
+        [[ZL2SettingRowSwitch alloc] initWithTitle:@"" subtitle:nil];
+    dyldBypassRow.title = localize(@"preference.title.dyld_bypass", @"绕过 dyld 库校验");
+    dyldBypassRow.subtitle = localize(@"preference.detail.dyld_bypass",
+        @"默认关闭。开启会改写 dyld 的 mmap/fcntl，实测在 iOS 16.2 上会让启动器卡死在 dlopen(libjli)。除非确知本机需要，否则保持关闭；改动需完全重启 App 生效。");
+    [dyldBypassRow ame_setOn:getPrefBool(@"java.dyld_bypass")];
+    dyldBypassRow.onToggle = ^(BOOL on) {
+        setPrefBool(@"java.dyld_bypass", on);
+    };
+    self.dyldBypassRow = dyldBypassRow;
+
     ZL2SettingCardGroup *group1 = [[ZL2SettingCardGroup alloc] init];
-    [group1 ame_addRows:@[memoryRow, presetRow, customArgsRow, javaArgsRow]];
+    [group1 ame_addRows:@[memoryRow, presetRow, customArgsRow, javaArgsRow, dyldBypassRow]];
     [self ame_addGroup:group1
                      title:localize(@"ame449.setpg.group.memory_jvm", nil)
                        key:@"memory_jvm"
