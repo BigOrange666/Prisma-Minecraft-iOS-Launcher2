@@ -15,6 +15,7 @@
 #include <libkern/OSCacheControl.h>
 
 #include "utils.h"
+#import "LauncherPreferences.h"
 
 #define ASM(...) __asm__(#__VA_ARGS__)
 // ldr x8, value; br x8; value: .ascii "\x41\x42\x43\x44\x45\x46\x47\x48"
@@ -231,7 +232,24 @@ void init_bypassDyldLibValidation() {
     bypassed = YES;
 
     NSDebugLog(@"[DyldLVBypass] init");
-    
+
+    // ---- 总开关（设置-启动器-调试）：默认关闭 = 绕过 dyld 库校验（原项目默认行为）----
+    //      开启 java.dyld_bypass_disable = 禁用旁路，恢复 dyld 库校验启用
+    //
+    // 真机 A/B（iPhone 14 Pro Max / iOS 16.2 / TrollStore）结论：本旁路补丁
+    // （绕过 dyld 库校验）就是 dlopen(libjli) 卡死的元凶——绕过校验 + 本机签名，
+    // dyld 的 mmap/fcntl 入口被改成 RW 后执行非可执行页 → SIGBUS 活锁，连
+    // [Init] Found JLI lib 都到不了；禁用旁路保持校验启用则 JVM 正常起来。
+    //
+    // 默认保持原项目行为（安装旁路钩子，绕过校验）；仅当用户在调试页显式开启
+    // java.dyld_bypass_disable 时才禁用绕过（不再安装钩子）。
+    // 设置项改动需完全重启 App 生效（本函数在启动流程里只执行一次）。
+    if (getPrefBool(@"java.dyld_bypass_disable")) {
+        NSDebugLog(@"[DyldLVBypass] bypass disabled by user (java.dyld_bypass_disable=ON), dyld library validation enabled");
+        return;
+    }
+    NSDebugLog(@"[DyldLVBypass] bypass enabled (java.dyld_bypass_disable=OFF), dyld library validation bypassed");
+
     // The original switch used exact bitmask matching, so a device with
     // IS_IOS_26 + HAS_TXM (no FORCE_MIRRORED) — i.e. a normal iPhone 17 on
     // iOS 26 with StikDebug-provided JIT — fell through to redirectFunction

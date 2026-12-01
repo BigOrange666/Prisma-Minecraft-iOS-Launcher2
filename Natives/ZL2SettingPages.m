@@ -4652,6 +4652,25 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                      title:localize(@"ame449.setpg.group.debug_ui", nil)
                        key:@"debug_ui"
          defaultCollapsed:YES];
+
+    // --- 组 4：dyld 库校验旁路（独立分组，不放入 JIT26）---
+    // 默认关闭 = 绕过 dyld 库校验（原项目默认行为）；开启 = 禁用旁路，恢复 dyld 库校验；
+    // 实测绕过校验会在 iOS 16.2 TrollStore 下卡死 dlopen(libjli)。改动需完全重启 App 生效。
+    ZL2SettingCardGroup *dyldGroup = [[ZL2SettingCardGroup alloc] init];
+    ZL2SettingRowSwitch *dyldBypassRow =
+        [[ZL2SettingRowSwitch alloc] initWithTitle:@"" subtitle:nil];
+    dyldBypassRow.title = localize(@"preference.title.dyld_bypass", @"禁用 dyld 库校验旁路");
+    dyldBypassRow.subtitle = localize(@"preference.detail.dyld_bypass",
+        @"默认关闭（保持原项目行为：绕过 dyld 库校验）。开启后禁用旁路，恢复 dyld 库校验；实测绕过校验在 iOS 16.2 上会让启动器卡死在 dlopen(libjli)，除非确知本机需要绕过，否则建议开启禁用。改动需完全重启 App 生效。");
+    [dyldBypassRow ame_setOn:getPrefBool(@"java.dyld_bypass_disable")];
+    dyldBypassRow.onToggle = ^(BOOL on) {
+        setPrefBool(@"java.dyld_bypass_disable", on);
+    };
+    [dyldGroup ame_addRow:dyldBypassRow];
+    [self ame_addGroup:dyldGroup
+                     title:localize(@"ame449.setpg.group.dyld_bypass", @"dyld 库校验")
+                       key:@"dyld_bypass"
+         defaultCollapsed:NO];
 }
 
 - (void)ame_refreshState {

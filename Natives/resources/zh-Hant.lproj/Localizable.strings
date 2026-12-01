@@ -395,6 +395,8 @@
 "preference.placeholder.java_args" = "提供選項......";
 "preference.title.env_variables" = "环境变量";
 "preference.detail.env_variables" = "在启动 Minecraft 时设置自定义环境变量。小心，这可能会使游戏崩溃。";
+"preference.title.dyld_bypass" = "停用 dyld 庫校驗旁路";
+"preference.detail.dyld_bypass" = "預設關閉（保持原專案行為：繞過 dyld 庫校驗）。開啟後停用旁路，恢復 dyld 庫校驗；實測繞過校驗在 iOS 16.2 上會讓啟動器卡死在 dlopen(libjli)，除非確知本機需要繞過，否則建議開啟停用。變動需完全重啟 App 才生效。";
 "preference.placeholder.env_variables" = "指定变量...";
 "preference.title.auto_ram" = "自動調節RAM";
 "preference.detail.auto_ram" = "啟用 RAM 自動調節";
@@ -4658,6 +4660,7 @@
 "ame449.setpg.group.jit" = "JIT";
 "ame449.setpg.group.jit26" = "JIT26 鏡像";
 "ame449.setpg.group.debug_ui" = "介面除錯";
+"ame449.setpg.group.dyld_bypass" = "dyld 庫校驗";
 "i18n_str_ame467_srg_missing_title" = "无法启动：NeoForge 映射产物缺失";
 "i18n_str_ame467_srg_missing" = "缺少 NeoForge 安装时由本机处理器生成的映射 jar（%@）。\n\n请在版本管理中重新安装 NeoForge，或重新导入该实例后再启动游戏。";
 
