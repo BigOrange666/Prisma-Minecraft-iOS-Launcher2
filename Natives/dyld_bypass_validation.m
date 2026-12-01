@@ -15,6 +15,7 @@
 #include <libkern/OSCacheControl.h>
 
 #include "utils.h"
+#import "LauncherPreferences.h"
 
 #define ASM(...) __asm__(#__VA_ARGS__)
 // ldr x8, value; br x8; value: .ascii "\x41\x42\x43\x44\x45\x46\x47\x48"
@@ -231,7 +232,24 @@ void init_bypassDyldLibValidation() {
     bypassed = YES;
 
     NSDebugLog(@"[DyldLVBypass] init");
-    
+
+    // ---- 总开关：默认关闭（移植自上游 Amethyst-iOS-MyRemastered c26262a5）----
+    //
+    // 真机 A/B（iPhone 14 Pro Max / iOS 16.2 / TrollStore）结论：本旁路补丁
+    // 就是 dlopen(libjli) 卡死的元凶——旁路开 + 本机签名，dyld 的 mmap/fcntl
+    // 入口被改成 RW 后执行非可执行页 → SIGBUS 活锁，连 [Init] Found JLI lib
+    // 都到不了；旁路关则 JVM 正常起来。本机（TrollStore + no-sandbox +
+    // increased-memory-limit）本就已放宽校验，无需该补丁。
+    //
+    // 默认不再安装钩子，仅当用户在设置里显式开启 java.dyld_bypass 时才安装
+    // （某些非 TrollStore 环境可能仍需要它）。设置项改动需完全重启 App 生效
+    // （本函数在启动流程里只执行一次）。
+    if (!getPrefBool(@"java.dyld_bypass")) {
+        NSDebugLog(@"[DyldLVBypass] disabled by default (java.dyld_bypass=OFF), no hook installed");
+        return;
+    }
+    NSDebugLog(@"[DyldLVBypass] enabled by user (java.dyld_bypass=ON)");
+
     // The original switch used exact bitmask matching, so a device with
     // IS_IOS_26 + HAS_TXM (no FORCE_MIRRORED) — i.e. a normal iPhone 17 on
     // iOS 26 with StikDebug-provided JIT — fell through to redirectFunction
