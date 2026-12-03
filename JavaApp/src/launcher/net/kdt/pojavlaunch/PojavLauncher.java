@@ -43,7 +43,11 @@ public class PojavLauncher {
 
         try {
             // Try to initialize Caciocavallo17
-            Class.forName("com.github.caciocavallosilano.cacio.ctc.CTCPreloadClassLoader");
+            // ★ RFB/lwjgl3ify 版本在 macOS 语义下强制 AWT headless；headless 下
+            //   caciocavallo 无意义，且预加载可能触发 HeadlessException 让 JVM 早期崩溃。
+            if (!Boolean.getBoolean("java.awt.headless")) {
+                Class.forName("com.github.caciocavallosilano.cacio.ctc.CTCPreloadClassLoader");
+            }
         } catch (ClassNotFoundException e) {}
 
         if (args[0].equals("-jar")) {

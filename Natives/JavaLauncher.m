@@ -5546,6 +5546,20 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         }
     }
 
+    // ★ RFB/lwjgl3ify：macOS 上硬性要求 AWT headless（lwjgl3ify Sys.firstTimeInit
+    //   断言 GraphicsEnvironment.isHeadless()）。上方 caciocavallo 段固定推了
+    //   -Djava.awt.headless=false，且 PojavLauncher 在 RFB 之前就触碰 AWT，把
+    //   headless 缓存成 false——RFB 自己 setProperty 已无效。故对声明自定义系统
+    //   类加载器的版本，在 jvm_processed 之后（最后生效）覆盖为 true。普通版本零影响。
+    if (!launchJar) {
+        NSString *ame_scl_headlessName = ame_scl_systemClassLoaderFromVersion(launchTarget);
+        if (ame_scl_headlessName.length > 0 &&
+            ![ame_scl_headlessName isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"]) {
+            PUSH_MARGV_LITERAL("-Djava.awt.headless=true");
+            NSLog(@"[JavaLauncher] RFB forcing -Djava.awt.headless=true");
+        }
+    }
+
     init_loadCustomJvmFlags(&margc, (const char **)margv);
     NSLog(@"[Init] Found JLI lib");
 
