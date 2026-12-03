@@ -5693,6 +5693,10 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
             ![ame_scl_name isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"]) {
             NSString *ame_scl_cp = ame_scl_gameLibraryClassPath(launchTarget, gameDir);
             if (ame_scl_cp.length > 0) {
+                // lwjglJar 形如 `libs/lwjgl-<ver>/*`，末尾无冒号；必须显式补分隔符，
+                // 否则通配项与首个库路径粘成 `.../*/var/...`，整条 LWJGL 目录失效
+                // （实证：RFB 早期 NoClassDefFoundError org/lwjgl/system/Configuration）。
+                if (![classpathBuilder hasSuffix:@":"]) [classpathBuilder appendString:@":"];
                 [classpathBuilder appendString:ame_scl_cp];
                 NSLog(@"[JavaLauncher] RFB custom system classloader library classpath appended (%@)", ame_scl_name);
             }
@@ -5706,6 +5710,8 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         NSArray *ame429_cpEntries = ame429_javaInjectSnapshot()[@"classpathEntries"];
         for (NSString *ame429_cp in ame429_cpEntries) {
             if (![ame429_cp isKindOfClass:[NSString class]]) continue;
+            // 同一分隔符约定：上一段可能是无冒号收尾的 lwjgl 通配项。
+            if (![classpathBuilder hasSuffix:@":"]) [classpathBuilder appendString:@":"];
             [classpathBuilder appendFormat:@"%@:", ame429_cp];
             NSLog(@"[Ame429] knife② plugin classpath entry appended: %@", ame429_cp);
         }
