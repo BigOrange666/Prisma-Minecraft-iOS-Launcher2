@@ -2514,6 +2514,107 @@ static NSArray<NSDictionary *> *ame471_mergedLibraries(NSDictionary *launchTarge
     return ame471_merged;
 }
 
+// ★ RFB（lwjgl3ify 等自定义系统类加载器）接入。上游 GTNH 版本 JSON 的
+//   arguments.jvm 声明 `-Djava.system.class.loader=com.gtnewhorizons.
+//   retrofuturabootstrap.RfbSystemClassLoader`。HotSpot 在 VM init 期从 -cp
+//   解析该系统类加载器类，因此载体 jar（forgePatches）必须在启动 -cp 里；
+//   此前启动器过滤该参数 + 硬推 PojavClassLoader，RFB 自检报
+//   "System classloader not overwritten" 退出。此处两条助手：
+//     ① 读版本声明的系统类加载器名（扫原始 arguments.jvm 兜底 jvm_processed）；
+//     ② 镜像 Java 侧 Tools.generateLibClasspath 计算游戏库 classpath（含
+//        text2speech/jna-platform/LWJGL/twitch 跳过集与 JNA/asm-all 替换）。
+static NSString *ame_scl_systemClassLoaderFromVersion(NSDictionary *launchTarget) {
+    if (![launchTarget isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *ame_scl_args = [launchTarget[@"arguments"] isKindOfClass:NSDictionary.class]
+        ? launchTarget[@"arguments"] : nil;
+    NSArray *ame_scl_raw = [ame_scl_args[@"jvm"] isKindOfClass:NSArray.class] ? ame_scl_args[@"jvm"] : nil;
+    NSArray *ame_scl_processed = [ame_scl_args[@"jvm_processed"] isKindOfClass:NSArray.class] ? ame_scl_args[@"jvm_processed"] : nil;
+    NSMutableArray<NSString *> *ame_scl_sources = [NSMutableArray array];
+    for (id ame_scl_item in (ame_scl_raw ?: @[])) {
+        NSArray<NSString *> *ame_scl_expanded = [MinecraftResourceUtils flattenJvmArg:ame_scl_item];
+        for (NSString *ame_scl_str in ame_scl_expanded) {
+            if ([ame_scl_str isKindOfClass:NSString.class]) [ame_scl_sources addObject:ame_scl_str];
+        }
+    }
+    for (id ame_scl_str in (ame_scl_processed ?: @[])) {
+        if ([ame_scl_str isKindOfClass:NSString.class]) [ame_scl_sources addObject:ame_scl_str];
+    }
+    for (NSString *ame_scl_arg in ame_scl_sources) {
+        if ([ame_scl_arg hasPrefix:@"-Djava.system.class.loader="]) {
+            NSString *ame_scl_val = [ame_scl_arg substringFromIndex:(@"-Djava.system.class.loader=".length)];
+            if (ame_scl_val.length > 0) return ame_scl_val;
+        }
+    }
+    return nil;
+}
+
+/// 单库 → 落盘相对路径（libraries/ 下）；跳过集/替换规则与 Tools.artifactToPath、
+/// preProcessLibraries 逐条一致。返回 nil 表示跳过。
+static NSString *ame_scl_artifactPathForLibrary(NSDictionary *ame_scl_lib) {
+    NSString *ame_scl_name = [ame_scl_lib[@"name"] isKindOfClass:NSString.class] ? ame_scl_lib[@"name"] : nil;
+    if (ame_scl_name.length == 0) return nil;
+    if ([ame_scl_name hasPrefix:@"com.mojang:text2speech"] ||
+        [ame_scl_name hasPrefix:@"net.java.dev.jna:platform:"] ||
+        [ame_scl_name hasPrefix:@"org.lwjgl"] ||
+        [ame_scl_name hasPrefix:@"tv.twitch"]) {
+        return nil;
+    }
+    NSArray<NSString *> *ame_scl_parts = [ame_scl_name componentsSeparatedByString:@":"];
+    if (ame_scl_parts.count < 3) return nil;
+    NSDictionary *ame_scl_dl = [ame_scl_lib[@"downloads"] isKindOfClass:NSDictionary.class] ? ame_scl_lib[@"downloads"] : nil;
+    NSDictionary *ame_scl_art = [ame_scl_dl[@"artifact"] isKindOfClass:NSDictionary.class] ? ame_scl_dl[@"artifact"] : nil;
+    NSString *ame_scl_path = ([ame_scl_art[@"path"] isKindOfClass:NSString.class] && [ame_scl_art[@"path"] length] > 0)
+        ? ame_scl_art[@"path"] : nil;
+
+    if ([ame_scl_name hasPrefix:@"net.java.dev.jna:jna:"]) {
+        ame_scl_path = @"net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
+    } else if ([ame_scl_name hasPrefix:@"org.ow2.asm:asm-all:"]) {
+        NSString *ame_scl_ver = ame_scl_parts[2];
+        NSArray<NSString *> *ame_scl_vparts = [ame_scl_ver componentsSeparatedByString:@"."];
+        BOOL ame_scl_legacy = YES;
+        if (ame_scl_vparts.count >= 2) {
+            NSString *ame_scl_major = ame_scl_vparts[0];
+            NSCharacterSet *ame_scl_digits = [NSCharacterSet decimalDigitCharacterSet];
+            NSString *ame_scl_digitsOnly = [ame_scl_major stringByTrimmingCharactersInSet:[ame_scl_digits invertedSet]];
+            if (ame_scl_major.length > 0 && [ame_scl_digitsOnly isEqualToString:ame_scl_major]) {
+                ame_scl_legacy = ([ame_scl_major integerValue] < 5);
+            }
+        }
+        if (ame_scl_legacy) {
+            ame_scl_path = @"org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
+        }
+    }
+
+    if (ame_scl_path.length == 0) {
+        ame_scl_path = [NSString stringWithFormat:@"%@/%@/%@/%@-%@.jar",
+            [ame_scl_parts[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"],
+            ame_scl_parts[1], ame_scl_parts[2], ame_scl_parts[1], ame_scl_parts[2]];
+    }
+    return ame_scl_path;
+}
+
+/// 游戏库 classpath（colon 连接、去重、仅存存在文件）。根 = POJAV_GAME_DIR/libraries。
+static NSString *ame_scl_gameLibraryClassPath(NSDictionary *launchTarget, NSString *gameDir) {
+    NSArray<NSDictionary *> *ame_scl_libs = ame471_mergedLibraries(launchTarget, gameDir);
+    const char *ame_scl_gd = getenv("POJAV_GAME_DIR");
+    NSString *ame_scl_libRoot = [NSString stringWithFormat:@"%s/libraries",
+        (ame_scl_gd && *ame_scl_gd) ? ame_scl_gd : gameDir.UTF8String];
+    NSMutableString *ame_scl_buf = [NSMutableString string];
+    NSMutableSet<NSString *> *ame_scl_seen = [NSMutableSet set];
+    NSFileManager *ame_scl_fm = [NSFileManager defaultManager];
+    for (NSDictionary *ame_scl_lib in ame_scl_libs) {
+        if (![ame_scl_lib isKindOfClass:NSDictionary.class]) continue;
+        NSString *ame_scl_rel = ame_scl_artifactPathForLibrary(ame_scl_lib);
+        if (ame_scl_rel.length == 0) continue;
+        NSString *ame_scl_full = [ame_scl_libRoot stringByAppendingPathComponent:ame_scl_rel];
+        if ([ame_scl_seen containsObject:ame_scl_full]) continue;
+        if (![ame_scl_fm fileExistsAtPath:ame_scl_full]) continue;
+        [ame_scl_seen addObject:ame_scl_full];
+        [ame_scl_buf appendFormat:@"%@:", ame_scl_full];
+    }
+    return ame_scl_buf;
+}
+
 // ★Task471：缺失收集统一入口（链合并扫描 + rel 去重）——保环主入口两次收集
 //   （初扫 + Tier A 回收后复扫）共用，口径单一。
 static NSArray<NSDictionary *> *ame471_collectMissing(NSDictionary *launchTarget, NSString *gameDir, NSString *libRoot) {
@@ -4385,7 +4486,17 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     PUSH_MARGV_FORMAT(@"%@/bin/java", javaHome);
     PUSH_MARGV_LITERAL("-XstartOnFirstThread");
     if (!launchJar) {
-        PUSH_MARGV_LITERAL("-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader");
+        // 版本 JSON 声明自定义系统类加载器（如 GTNH 的 RFB）时显式推送其值，
+        // 否则沿用启动器默认 PojavClassLoader。jvm_processed 里可能残留同值 -D，
+        // 重复无副作用（HotSpot 后者生效且此处显式，语义确定）。
+        NSString *ame_scl_name = ame_scl_systemClassLoaderFromVersion(launchTarget);
+        if (ame_scl_name.length > 0 &&
+            ![ame_scl_name isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"]) {
+            PUSH_MARGV_FORMAT(@"-Djava.system.class.loader=%@", ame_scl_name);
+            NSLog(@"[JavaLauncher] RFB custom system classloader: %@", ame_scl_name);
+        } else {
+            PUSH_MARGV_LITERAL("-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader");
+        }
     }
     if (ame286_legacyVersion) {
         // ★ Task286：远古版 Xms 收小——启动即触发全堆 GC 扫描，大 Xms
@@ -5572,6 +5683,21 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         [classpathBuilder appendFormat:@"%@/%@:", librariesPath, libFile];
     }
     [classpathBuilder appendString:lwjglJar];
+    // ★ RFB 等自定义系统类加载器：载体类必须 VM init 期可被 -cp 解析，而
+    //   游戏库此前只在运行时由 Tools.addURL 注入。声明非 PojavClassLoader
+    //   加载器的版本在此把完整游戏库 classpath 追加进 -cp（与 Java 侧
+    //   generateLibClasspath 同规则，LWJGL 等跳过集已排除）。普通版本零触碰。
+    {
+        NSString *ame_scl_name = ame_scl_systemClassLoaderFromVersion(launchTarget);
+        if (ame_scl_name.length > 0 &&
+            ![ame_scl_name isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"]) {
+            NSString *ame_scl_cp = ame_scl_gameLibraryClassPath(launchTarget, gameDir);
+            if (ame_scl_cp.length > 0) {
+                [classpathBuilder appendString:ame_scl_cp];
+                NSLog(@"[JavaLauncher] RFB custom system classloader library classpath appended (%@)", ame_scl_name);
+            }
+        }
+    }
     // ★Task429（§11.2 刀口②）：插件附加 classpath 拼接（表尾追加——既有
     //   条目次序零漂移；聚合侧已做防逃逸+存在性校验，权限闸 java.inject
     //   fail-closed）。插件 jar 与 metallum_agent.jar 同理不经 libs/ 目录

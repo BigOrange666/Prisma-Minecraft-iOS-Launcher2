@@ -88,8 +88,11 @@
         // 已由启动器硬编码设置，跳过避免重复
         return 1;
     } else if ([arg hasPrefix:@"-Djava.system.class.loader="]) {
-        // 已由启动器硬编码设置
-        return 1;
+        // 仅当值与启动器默认（PojavClassLoader）一致时跳过；自定义系统类加载器
+        // （如 GTNH/lwjgl3ify 的 RfbSystemClassLoader）必须放行进 jvm_processed，
+        // 否则 RFB 自检报 "System classloader not overwritten" 直接退出。
+        NSString *ame_scl = [arg substringFromIndex:@"-Djava.system.class.loader=".length];
+        return [ame_scl isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"] ? 1 : 0;
     } else {
         return 0;
     }
