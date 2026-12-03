@@ -52,6 +52,25 @@ public final class Tools {
     public static final String ASSETS_PATH = DIR_GAME_NEW + "/assets";
     public static final String OBSOLETE_RESOURCES_PATH=DIR_GAME_NEW + "/resources";
 
+    // 自定义系统类加载器（如 GTNH/lwjgl3ify 的 RFB）运行时 addURL 的反射 Method。
+    // URLClassLoader.addURL 是 protected，跨类不可直接调用；RFB 公开了 addURL(URL)，
+    // 用 getMethod 命中，失败再退回 URLClassLoader 的 protected addURL 反射。
+    private static Method addURLToSystemLoader = null;
+
+    private static Method resolveAddURLMethod(ClassLoader loader) {
+        try {
+            return loader.getClass().getMethod("addURL", URL.class);
+        } catch (NoSuchMethodException e) {
+            try {
+                Method m = URLClassLoader.class.getDeclaredMethod("addURL", URL.class);
+                m.setAccessible(true);
+                return m;
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+    }
+
     public static void launchMinecraft(MinecraftAccount profile, final JMinecraftVersionList.Version versionInfo, String serverIp) throws Throwable {
         // --- BEGIN AMETHYST UPSTREAM LWJGL 3.4.1 COMPLIANCE OVERRIDE ---
         // 关闭 native libffi 检查（防止 LibFFI <clinit> 中的 NoSuchFieldError）
@@ -94,14 +113,43 @@ public final class Tools {
 
         System.out.println("Args init finished. Now starting game");
 
-        PojavClassLoader loader = (PojavClassLoader) ClassLoader.getSystemClassLoader();
-        // add launcher.jar itself
-        for (String s : System.getProperty("java.class.path").split(":")) {
-            loader.appendToClassPathForInstrumentation(s);
+        ClassLoader loader = ClassLoader.getSystemClassLoader();
+        if (loader instanceof PojavClassLoader) {
+            // 默认系统类加载器（普通启动）：java.class.path 逐项注册 + 游戏库 addURL
+            PojavClassLoader pojavLoader = (PojavClassLoader) loader;
+            for (String s : System.getProperty("java.class.path").split(":")) {
+                pojavLoader.appendToClassPathForInstrumentation(s);
+            }
+        } else if (loader instanceof URLClassLoader) {
+            // 自定义系统类加载器（如 GTNH/lwjgl3ify 的 RfbSystemClassLoader）：
+            // 其构造期已从 java.class.path 取全量 URL，无需重复注册；只需把
+            // 游戏库 addURL。RFB 公开 addURL(URL)，用反射兜底 protected addURL。
+            addURLToSystemLoader = resolveAddURLMethod(loader);
+            if (addURLToSystemLoader != null) {
+                System.out.println("[Tools] custom system classloader " + loader.getClass().getName()
+                    + " (URLClassLoader-derived) -- game libraries added via reflection");
+            } else {
+                System.err.println("[Tools] custom system classloader " + loader.getClass().getName()
+                    + " has no addURL hook; game libraries will NOT be added");
+            }
+        } else {
+            System.err.println("[Tools] unsupported system classloader " + loader.getClass().getName()
+                + " -- cannot add game libraries; main class load may fail");
         }
+
         for (String s : launchClassPath.split(":")) {
-            if (!s.isEmpty()) {
-                loader.addURL(new File(s).toURI().toURL());
+            if (s.isEmpty()) {
+                continue;
+            }
+            URL url = new File(s).toURI().toURL();
+            if (loader instanceof PojavClassLoader) {
+                ((PojavClassLoader) loader).addURL(url);
+            } else if (addURLToSystemLoader != null) {
+                try {
+                    addURLToSystemLoader.invoke(loader, url);
+                } catch (Throwable t) {
+                    System.err.println("[Tools] addURL failed for " + s + ": " + t);
+                }
             }
         }
 
