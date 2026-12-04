@@ -908,17 +908,34 @@ NSInteger ame98_mcMajorFromVersionId(NSString *versionId) {
     return 0;
 }
 
+// 前向声明（定义见下方 RFB 接入段）：探测版本 JSON 声明的自定义系统类加载器。
+static NSString *ame_scl_systemClassLoaderFromVersion(NSDictionary *launchTarget);
+
 // 解析 profile 的 lwjglVersion 设置为具体的 LWJGL 版本：
 //   "333" / "341" -> 原样使用
 //   "auto"        -> MC 26.x 及以上用 3.4.1，其余用 3.3.3
+//                    （RFB / lwjgl3ify 目标同样用 3.4.1，见下）
 //
 // MC 26.3 起窗口与键盘系统从 GLFW 迁到 SDL3，只有 3.4.1 带真正的 SDL3 绑定
 // （lwjgl-sdl.jar 加载真实 libSDL3），因此 26.x 及以上必须选 341。
+// ★Task486：lwjgl3ify 3.1.0（GTNH 2.9.2）编译目标为 LWJGL 3.4.3，其
+//   org.lwjglx.Sys.firstTimeInit 直接引用 org.lwjgl.sdl.*；3.3.3 无 SDL
+//   绑定 → RFB 类加载器 findClass 报 "Class bytes are null for
+//   org.lwjgl.sdl.SDL_malloc_funcI"。iOS 侧随包的是 3.4.1 合并 jar（含
+//   lwjgl-sdl + 真 libSDL3.dylib），故自定义系统类加载器目标一律选 341。
 // Task98：版本号提取改用 ame98_mcMajorFromVersionId（Fabric/NeoForge/Forge
 // 前缀形态的 ID 也能读到真实 MC 主版本，详见其头注释）。
-static NSString *ResolveLwjglVersion(NSString *profileValue, NSString *mcVersionId) {
+static NSString *ResolveLwjglVersion(NSString *profileValue, NSString *mcVersionId,
+                                     NSString *systemClassLoader) {
     if ([profileValue isEqualToString:@"333"] || [profileValue isEqualToString:@"341"]) {
         return profileValue;
+    }
+    if (systemClassLoader.length > 0 &&
+        ![systemClassLoader isEqualToString:@"net.kdt.pojavlaunch.PojavClassLoader"]) {
+        NSLog(@"[LWJGLSel] Task486: custom system classloader %@ -> LWJGL 341 "
+              @"(lwjgl3ify needs org.lwjgl.sdl.* / libSDL3)",
+              systemClassLoader);
+        return @"341";
     }
     NSInteger mcMajor = ame98_mcMajorFromVersionId(mcVersionId);
     if (mcMajor >= 26) {
@@ -5588,8 +5605,10 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     if (mcVersionId.length == 0) {
         mcVersionId = [PLProfiles.current.selectedProfile[@"lastVersionId"] description];
     }
+    NSString *ame_scl_loaderName = [launchTarget isKindOfClass:NSDictionary.class]
+        ? ame_scl_systemClassLoaderFromVersion((NSDictionary *)launchTarget) : nil;
     NSString *lwjglVersion = ResolveLwjglVersion(
-        [PLProfiles resolveKeyForCurrentProfile:@"lwjglVersion"], mcVersionId);
+        [PLProfiles resolveKeyForCurrentProfile:@"lwjglVersion"], mcVersionId, ame_scl_loaderName);
     NSLog(@"[JavaLauncher] Using LWJGL %@ (mcVersion=%@)", lwjglVersion, mcVersionId);
     PUSH_MARGV_FORMAT(@"-Dpojav.lwjgl.version=%@", lwjglVersion);
 
@@ -6240,7 +6259,7 @@ int launchHeadlessJVM(NSString *mainClass, NSArray<NSString *> *args, int minJav
     // 但仍可能引用 LWJGL 类。这里按当前 profile 解析版本并追加对应目录。
     NSString *headlessLwjglVersion = ResolveLwjglVersion(
         [PLProfiles resolveKeyForCurrentProfile:@"lwjglVersion"],
-        PLProfiles.current.selectedProfile[@"lastVersionId"]);
+        PLProfiles.current.selectedProfile[@"lastVersionId"], nil);
     [classpathBuilder appendFormat:@"%@/lwjgl-%@/*:", librariesPath, headlessLwjglVersion];
     NSLog(@"[JavaLauncher] headless JVM using LWJGL %@", headlessLwjglVersion);
     if (classpathBuilder.length > 0 && [classpathBuilder hasSuffix:@":"]) {
