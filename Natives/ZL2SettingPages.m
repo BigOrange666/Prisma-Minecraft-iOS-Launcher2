@@ -213,6 +213,20 @@
 #import "AmePluginRuntime.h"   // Task327：插件贡献行渲染（allContributedRows/invokeRowTap）
 #import "AmePluginManager.h"   // ★Task428：关于页已加载插件块（installedPluginIds/manifestForPlugin 枚举）
 #import "BuildTag.h"           // ★Task428：关于页构建代际行（ame415_buildTag 单一事实源，直接用 static 字面量）
+// ★Task486：构建提交锚（编译期 CONFIG_COMMIT / CONFIG_BRANCH）。用户实际
+// 可见的「关于」屏 = 本文件 ZL2AboutSettingsPage（设置→关于 case 7），老
+// AboutViewController 已不在该导航链上——提交行必须落在这里才可见。
+// config.h 由 CMake 从 Natives/config.h.in 生成且不入库；UI 冒烟不跑 cmake
+// 配置阶段 → __has_include 守卫 + unknown 兜底，避免整页 SKIP。
+#if __has_include("config.h")
+#import "config.h"
+#endif
+#ifndef CONFIG_COMMIT
+#define CONFIG_COMMIT "unknown"
+#endif
+#ifndef CONFIG_BRANCH
+#define CONFIG_BRANCH "unknown"
+#endif
 #import "LiquidGlassCompat.h"  // ★ Ame361：界面风格/缩放/透明度统一走 LGC 中枢（消费方同源）
 #import "AI/AiSettings.h"      // ★ Ame361：AI 安全模式/Markdown 直连 AiSettings（NSUserDefaults 同源）
 
@@ -3956,6 +3970,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [[ZL2SettingRowAction alloc] initWithTitle:@"" subtitle:nil];
     tagRow.title = localize(@"ame428.about.buildtag", @"构建代际");
     tagRow.detailText = ame415_buildTag;
+    // ★Task486：构建提交行（短哈希 + 分支）。与 CI run 的 head_sha 前缀逐字
+    //   对勘，装机代际一眼可验；纯构建标识非用户文案，沿用 BuildTag 的零
+    //   i18n 键纪律（标题固定 "Commit"，与日志 [Pre-Init] Commit 同锚）。
+    ZL2SettingRowAction *commitRow =
+        [[ZL2SettingRowAction alloc] initWithTitle:@"" subtitle:nil];
+    commitRow.title = @"Commit";
+    commitRow.detailText = [NSString stringWithFormat:@"%s", CONFIG_COMMIT];
+    commitRow.subtitle = [NSString stringWithFormat:@"%s", CONFIG_BRANCH];
 
     // 启动时自动检查更新（general.auto_update_check；Task125 语义）
     ZL2SettingRowSwitch *autoUpdateRow =
@@ -4009,7 +4031,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [[ZL2SettingRowAction alloc] initWithTitle:@"" subtitle:nil];
     kxdwRow.title = localize(@"about.credits.kxdw", nil);
 
-    [group1 ame_addRows:@[versionRow, buildRow, tagRow, autoUpdateRow, checkRow,
+    [group1 ame_addRows:@[versionRow, buildRow, tagRow, commitRow, autoUpdateRow, checkRow,
                           projectRow, qqRow, teamRow, kxdwRow]];
     [self ame_addGroup:group1
                      title:localize(@"ame449.setpg.group.about", nil)
