@@ -15,6 +15,21 @@
 #import "BuildTag.h"   // ★Task421：构建代际单一事实源（ame415_buildTag，与预览卡角标同字面量）
 #import <Photos/Photos.h>  // Task222：赞赏码长按存图
 
+// ★Task485：构建提交锚（编译期 CONFIG_COMMIT / CONFIG_BRANCH）。
+// 病历：BuildTag 只有「TaskNNN · 日期」，无法与 CI 构建 head 逐字对勘，
+// 装机滞留旧包时关于页与日志同值，用户多轮复诉「已更新日志」实为旧包。
+// config.h 由 CMake 从 Natives/config.h.in 生成且不入库；UI 冒烟语法门
+// 不跑 cmake 配置阶段 → __has_include 守卫 + unknown 兜底，避免整页 SKIP。
+#if __has_include("config.h")
+#import "config.h"
+#endif
+#ifndef CONFIG_COMMIT
+#define CONFIG_COMMIT "unknown"
+#endif
+#ifndef CONFIG_BRANCH
+#define CONFIG_BRANCH "unknown"
+#endif
+
 /// 本启动器的 QQ 群号（用户指令：README 与关于页都展示）。
 static NSString *const ame217_qqGroup = @"1126547426";
 
@@ -178,6 +193,17 @@ static NSString *const ame217_qqGroup = @"1126547426";
     self.versionValueLabel.numberOfLines = 0;
     self.versionValueLabel.textAlignment = NSTextAlignmentCenter;
     [inner addArrangedSubview:self.versionValueLabel];
+
+    // ★Task485：构建提交行。短哈希 + 分支 = 与 CI run 的 head_sha 前缀逐字对勘，
+    // 一眼判定「关于页哈希 == 目标构建」；等宽字体避免 0/O、1/l 误读。
+    // 纯构建标识非用户文案，沿用 BuildTag 的零 i18n 键纪律。
+    UILabel *ame485_commitLabel = [self ame217_labelText:
+        [NSString stringWithFormat:@"Commit %s · %s", CONFIG_COMMIT, CONFIG_BRANCH]
+        font:[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium]
+        color:[AmeTheme textSecondary]];
+    ame485_commitLabel.textAlignment = NSTextAlignmentCenter;
+    ame485_commitLabel.accessibilityIdentifier = @"ame485_buildCommitLabel";
+    [inner addArrangedSubview:ame485_commitLabel];
 
     [self ame217_addCard:card inner:inner];
 }
