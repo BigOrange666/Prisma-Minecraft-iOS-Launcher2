@@ -1401,6 +1401,62 @@ static void ame482_writeFmlEarlyDisplayConfig(NSString *gameDir) {
     }
 }
 
+// ★Task486：OpenComputers 原生 Lua 库在 iOS 上是不可捕获的硬崩。GTNH
+//   2.9.2 的 OpenComputers 1.12.71-GTNH 在 preInit 里是
+//   LuaStateFactory$Lua52$.<clinit> -> LuaStateFactory.init -> System.load
+//   (assets/opencomputers/lib/libjnlua52-darwin-aarch64.dylib)；该 dylib 是
+//   macOS 平台构建（LC_BUILD_VERSION platform=macOS），iOS 上映射后执行
+//   JNI_OnLoad 首指令即 SIGBUS，JVM 信号处理器只会 abort（hs_err
+//   pid5725，exit_code=6，frame 标 JNI_OnLoad+0x0）。OC 自带的
+//   forceLuaJ=true 并不能避开加载（init() 在架构选择之前无条件执行），
+//   但 forceNativeLibPlatform 是官方逃生口：写一个 jar 内不存在的平台名，
+//   init() 在 getResource 落空后直接 return，不会执行 System.load；
+//   haveNativeLibrary=false 后 includeLuaJ() 自动为真，Proxy 注册
+//   LuaJLuaArchitecture -> 纯 Java LuaJ 回退。机器功能保留，仅 Lua 执行
+//   性能降级；用户若已显式填了别的平台名则不动（尊重手动配置）。
+static void ame486_disableOpenComputersNativeLua(NSString *gameDir) {
+    if (gameDir.length == 0) return;
+    @try {
+        NSString *ame486_cfg = [[gameDir stringByAppendingPathComponent:@"config"]
+            stringByAppendingPathComponent:@"OpenComputers.cfg"];
+        NSString *ame486_old = [NSString stringWithContentsOfFile:ame486_cfg
+                                                         encoding:NSUTF8StringEncoding error:nil];
+        if (ame486_old.length == 0) {
+            return; // 未装 OC / 首次启动尚未生成配置：无需处理
+        }
+        NSError *ame486_rxErr = nil;
+        NSRegularExpression *ame486_rx = [NSRegularExpression
+            regularExpressionWithPattern:@"^([ \\t]*forceNativeLibPlatform[ \\t]*=[ \\t]*)\"([^\"]*)\""
+                                 options:NSRegularExpressionAnchorsMatchLines
+                                   error:&ame486_rxErr];
+        NSTextCheckingResult *ame486_hit = (ame486_rx && ame486_rxErr == nil)
+            ? [ame486_rx firstMatchInString:ame486_old options:0
+                                      range:NSMakeRange(0, ame486_old.length)] : nil;
+        if (!ame486_hit || [ame486_hit numberOfRanges] < 3) {
+            NSLog(@"[OCCompat] Task486: forceNativeLibPlatform key missing in %@ -- left as-is", ame486_cfg);
+            return;
+        }
+        NSString *ame486_val = [ame486_old substringWithRange:[ame486_hit rangeAtIndex:2]];
+        if (ame486_val.length > 0) {
+            NSLog(@"[OCCompat] Task486: forceNativeLibPlatform already \"%@\" -- left as-is", ame486_val);
+            return;
+        }
+        NSMutableString *ame486_fix = [ame486_old mutableCopy];
+        [ame486_fix replaceCharactersInRange:[ame486_hit rangeAtIndex:2]
+                                  withString:@"ios-aarch64"];
+        if ([ame486_fix writeToFile:ame486_cfg atomically:YES
+                           encoding:NSUTF8StringEncoding error:nil]) {
+            NSLog(@"[OCCompat] Task486: OpenComputers native Lua disabled"
+                  @" (forceNativeLibPlatform=\"ios-aarch64\" -> asset miss) -> LuaJ fallback;"
+                  @" macOS libjnlua would SIGBUS in JNI_OnLoad on iOS");
+        } else {
+            NSLog(@"[OCCompat] Task486: OpenComputers.cfg write failed -- native load may still crash (SIGBUS)");
+        }
+    } @catch (NSException *ame486_e) {
+        NSLog(@"[OCCompat] Task486: OpenComputers.cfg patch exception %@ -- left as-is", ame486_e.name);
+    }
+}
+
 static NSString *ame287_configureForgeUriSafeRoot(NSString *versionId, NSString *gameDir) {
     // ★Task484（mclo.gs/x9rnO7v 装机 375e5c5 全文定谳）：Forge URI-safe 别名
     //   机制整体退役——单一真实根 POJAV_HOME/minecraft 无空格即 URI-safe，
@@ -4206,6 +4262,12 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         // ★ Task482-B：FML 早显窗口真退役（fml.toml 官方开关；置于 481 发布块
         //   之后，不扰动 Task479 relocated → Task481 published 邻接验证锚）。
         ame482_writeFmlEarlyDisplayConfig(gameDir);
+
+        // ★Task486：OpenComputers 原生 Lua（macOS dylib）在 iOS 上于
+        //   JNI_OnLoad 首指令 SIGBUS（不可捕获，JVM 直接 abort）。用 OC
+        //   自带 forceNativeLibPlatform 指向不存在的平台 -> init() 不加载
+        //   原生库，自动落到纯 Java LuaJ 架构。详见函数头注释。
+        ame486_disableOpenComputersNativeLua(gameDir);
 
 
         // Task 87：桌面弹窗类 mod 预检（病历见 ame87_disableDesktopDialogMods 函数头）
