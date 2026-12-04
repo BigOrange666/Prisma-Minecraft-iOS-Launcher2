@@ -1457,6 +1457,71 @@ static void ame486_disableOpenComputersNativeLua(NSString *gameDir) {
     }
 }
 
+// ============================================================================
+// ★Task487：Angelica 字体抗锯齿着色器在 MoltenVK/SPIRV-Cross 上必炸 -> 关字体批处理
+//
+//   病历（GTNH 2.9.2 装机 latestlog 第 2364-2379 行，mobilegl.log programHash
+//   0x8cd6a140f2b32166）：Angelica 2.2.46 的
+//       assets/angelica/shaders/fontFilter.fsh
+//   声明了 `uniform sampler2D sampler;`——变量名 sampler 与 Metal 内建类型同名。
+//   MoltenVK 内置的 SPIRV-Cross 未把它列入 MSL 保留字，生成的 MSL 变成
+//       texture2d<float> sampler;  sampler samplerSmplr;
+//   Metal 编译器报
+//       error: must use 'struct' tag to refer to type 'sampler' in this scope
+//   -> vkCreateGraphicsPipelines / ShaderLibrary 编译失败
+//      (VK_ERROR_INITIALIZATION_FAILED)，且每帧重试、永不缓存。
+//   该管线是 Angelica「字体批处理」渲染器（BatchingFontRenderer$FontAAShader）
+//   唯一通道；失败后所有文字（加载界面/主菜单/聊天/告示牌）都画不出来，表现为
+//   黑屏卡死。本次 GTNH 8058 个管线里只有这 1 个失败，其余全部正常。
+//
+//   处置：Angelica 官方配置 B:enableFontRenderer 控制 ANGELICA_FONT_RENDERER
+//   mixin（Mixins.lambda$static$6）。关掉后回退原版 FontRenderer，根本不会构造
+//   BatchingFontRenderer/FontAAShader，fontFilter 着色器永不编译。代价仅是失去
+//   字体批处理这一性能优化，功能与可读性不受影响。仅当当前为 true 时改写；用户
+//   若已手动关掉则不动。根治仍需给 libMoltenVK.dylib 的 SPIRV-Cross 打保留字补丁
+//   （把 sampler/array 加入 MSL 保留关键字）后重编换装。
+// ============================================================================
+static void ame487_disableAngelicaFontRenderer(NSString *gameDir) {
+    if (gameDir.length == 0) return;
+    @try {
+        NSString *ame487_cfg = [[gameDir stringByAppendingPathComponent:@"config"]
+            stringByAppendingPathComponent:@"angelica-modules.cfg"];
+        NSString *ame487_old = [NSString stringWithContentsOfFile:ame487_cfg
+                                                         encoding:NSUTF8StringEncoding error:nil];
+        if (ame487_old.length == 0) {
+            return; // 未装 Angelica / 配置尚未生成：无需处理
+        }
+        NSError *ame487_rxErr = nil;
+        NSRegularExpression *ame487_rx = [NSRegularExpression
+            regularExpressionWithPattern:@"^([ \\t]*(?:B:)?enableFontRenderer[ \\t]*=[ \\t]*)true"
+                                 options:NSRegularExpressionAnchorsMatchLines
+                                   error:&ame487_rxErr];
+        NSTextCheckingResult *ame487_hit = (ame487_rx && ame487_rxErr == nil)
+            ? [ame487_rx firstMatchInString:ame487_old options:0
+                                      range:NSMakeRange(0, ame487_old.length)] : nil;
+        if (!ame487_hit || [ame487_hit numberOfRanges] < 2) {
+            NSLog(@"[FontCompat] Task487: angelica enableFontRenderer not true/missing in %@ -- left as-is",
+                  ame487_cfg);
+            return;
+        }
+        NSString *ame487_prefix = [ame487_old substringWithRange:[ame487_hit rangeAtIndex:1]];
+        NSMutableString *ame487_fix = [ame487_old mutableCopy];
+        [ame487_fix replaceCharactersInRange:[ame487_hit range]
+                                  withString:[ame487_prefix stringByAppendingString:@"false"]];
+        if ([ame487_fix writeToFile:ame487_cfg atomically:YES
+                           encoding:NSUTF8StringEncoding error:nil]) {
+            NSLog(@"[FontCompat] Task487: Angelica font batching disabled"
+                  @" (enableFontRenderer=true -> false) -> vanilla FontRenderer;"
+                  @" fontFilter.fsh names uniform \"sampler\", which collides with the MSL"
+                  @" builtin type and makes MoltenVK/SPIRV-Cross fail to compile (iOS)");
+        } else {
+            NSLog(@"[FontCompat] Task487: angelica-modules.cfg write failed -- font shader may still fail to compile");
+        }
+    } @catch (NSException *ame487_e) {
+        NSLog(@"[FontCompat] Task487: angelica-modules.cfg patch exception %@ -- left as-is", ame487_e.name);
+    }
+}
+
 static NSString *ame287_configureForgeUriSafeRoot(NSString *versionId, NSString *gameDir) {
     // ★Task484（mclo.gs/x9rnO7v 装机 375e5c5 全文定谳）：Forge URI-safe 别名
     //   机制整体退役——单一真实根 POJAV_HOME/minecraft 无空格即 URI-safe，
@@ -4268,6 +4333,11 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         //   自带 forceNativeLibPlatform 指向不存在的平台 -> init() 不加载
         //   原生库，自动落到纯 Java LuaJ 架构。详见函数头注释。
         ame486_disableOpenComputersNativeLua(gameDir);
+
+        // ★Task487：Angelica fontFilter.fsh 的 uniform 名 "sampler" 与 Metal 内建
+        //   类型冲突，MoltenVK/SPIRV-Cross 无改名 -> MSL 编译失败 -> 全部文字黑屏。
+        //   关字体批处理回退原版 FontRenderer（详见函数头病历）。
+        ame487_disableAngelicaFontRenderer(gameDir);
 
 
         // Task 87：桌面弹窗类 mod 预检（病历见 ame87_disableDesktopDialogMods 函数头）
