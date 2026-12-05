@@ -229,6 +229,27 @@
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
 #define MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT        6
 
+// ★Task488：Jetsam 剩余额度（iOS 13+；返回 0 表示不支持）。与 utils.m 的
+//   Task173 同一权威读数——诊断心跳用它判断"离被杀还有多远"。
+extern uint64_t os_proc_available_memory(void);
+
+// ★Task488：当前生效的 Jetsam 任务限额（MB，0 = 未设置/无权限）。updateJetsamControl
+//   成功设置后写这里，诊断心跳据此做自适应抬升（足迹逼近限额时把限额抬到
+//   足迹 + 1024，直到设备真实上限拒绝为止）。
+static int ame488_jetsamLimitMB = 0;
+
+// ★Task488：phys_footprint 的 C 助手（与 -currentPhysFootprintMB 同源）。
+//   updateJetsamControl 定义在该实例方法之前，直接调用实例方法会触发
+//   "not found / 默认返回 id" 的编译告警，故用文件级 C 函数。
+static double ame488_physFootprintMB(void) {
+    task_vm_info_data_t vmInfo;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) != KERN_SUCCESS) {
+        return 0.0;
+    }
+    return (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+}
+
 static int currentHotbarSlot = -1;
 static GameSurfaceView* pojavWindow;
 
@@ -2584,12 +2605,39 @@ static NSInteger ame283_lastLandscapeDev = 0;
     // Task141：两处现读同一共享助手 ame141_currentLaunchAllocMem（实例内存拉条
     // 决定，未设置时回退自动比例）—— 从结构上保证一致，不再依赖人工逐字同步。
     int allocmem = ame141_currentLaunchAllocMem();
-    // 1024 MB 留给 JVM native 堆 + UIKit/Metal/EGL 等非 Java 堆开销。
-    int limit = allocmem + 1024;
-    if (memorystatus_control(MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT, getpid(), limit, NULL, 0) == -1) {
-        NSLog(@"Failed to set Jetsam task limit: error: %s", strerror(errno));
+    // ★Task488：从不把限额压到设备当前上限以下。设备实证（iPhone15,3 / 6GB /
+    //   iOS 16.2）：冷启动 os_proc_available_memory+phys_footprint 给出硬上限
+    //   4095MB；此前固定 allocmem+1024（allocmem 2991 时 = 4015MB）反而把系统
+    //   默认的 4095MB 压低，图集/JourneyMap 阶段提前 SIGKILL。规则改为：
+    //   目标值（allocmem+1024）若不高于设备当前上限，就保持系统默认限额、
+    //   不做任何调用（避免"越调越低"）；只有确实能抬（目标 > 设备上限）时才
+    //   调 memorystatus_control 尝试抬升，成败都记日志。
+    int ame488_target = allocmem + 1024;
+    // ★Task489：设备上限口径与 utils.m 统一——entitled 构建用物理内存 × 0.66
+    //   的稳定上界；available+phys 只是"现在还剩多少"，后台应用一占就少约
+    //   1GB（实测 4095→3071），拿它判定会把系统默认限额反过来压低。
+    long long ame488_physTotalMB = (long long)(NSProcessInfo.processInfo.physicalMemory >> 20);
+    int ame488_stableCap = (int)(ame488_physTotalMB * 0.66);
+    double ame488_footMB = ame488_physFootprintMB();
+    uint64_t ame488_availB = os_proc_available_memory();
+    int ame488_transientCap = ame488_availB > 0
+        ? (int)(ame488_availB / (1024.0 * 1024.0) + ame488_footMB) : 0;
+    int ame488_deviceCap = ame488_transientCap > ame488_stableCap
+        ? ame488_transientCap : ame488_stableCap;
+    if (ame488_deviceCap > 0 && ame488_target <= ame488_deviceCap) {
+        ame488_jetsamLimitMB = ame488_deviceCap;
+        NSLog(@"Jetsam task limit kept at device ceiling (%d MB) -- skip lowering (allocmem=%d MB, requested=%d MB)",
+              ame488_deviceCap, allocmem, ame488_target);
+        return;
+    }
+    if (memorystatus_control(MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT, getpid(), ame488_target, NULL, 0) == 0) {
+        ame488_jetsamLimitMB = ame488_target;
+        NSLog(@"Successfully raised Jetsam task limit (allocmem=%d MB, limit=%d MB, device was %d MB)",
+              allocmem, ame488_target, ame488_deviceCap);
     } else {
-        NSLog(@"Successfully set Jetsam task limit (allocmem=%d MB, limit=%d MB)", allocmem, limit);
+        ame488_jetsamLimitMB = ame488_deviceCap;
+        NSLog(@"Failed to raise Jetsam task limit: want=%d MB device=%d MB error: %s",
+              ame488_target, ame488_deviceCap, strerror(errno));
     }
 }
 
@@ -6272,11 +6320,41 @@ BOOL Amethyst_EnforceSDL3Presentation(void) {
             BOOL isMetal = [l isKindOfClass:CAMetalLayer.class];
             CGSize drawable = isMetal ? ((CAMetalLayer *)l).drawableSize : CGSizeZero;
             BOOL inWindow = (self.surfaceView.window != nil);
-            NSLog(@"[RenderDiag] fps=%ld swapOK=%lu swapFail=%lu maxGap=%ums avgGap=%ums pres=%u/%ums build=%u/%ums phase=%s mem=%.0fMB layer=%p drawable=%.0fx%.0f scale=%.2f bounds=%.0fx%.0f inWindow=%d",
+            // ★Task488：Jetsam 剩余额度（0 = 不支持）。与 mem= 并列入 RenderDiag，
+            //   一眼看清"足迹 vs 限额 vs 剩余"三量——静默 SIGKILL 的判读锚点。
+            double ame488_availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+            NSLog(@"[RenderDiag] fps=%ld swapOK=%lu swapFail=%lu maxGap=%ums avgGap=%ums pres=%u/%ums build=%u/%ums phase=%s mem=%.0fMB avail=%.0fMB limit=%dMB layer=%p drawable=%.0fx%.0f scale=%.2f bounds=%.0fx%.0f inWindow=%d",
                   (long)fps, swapOK, swapFail, maxGap, avgGap,
-                  presAvg, presMax, buildAvg, buildMax, ame77_verdict, memoryMB, (__bridge void *)l,
+                  presAvg, presMax, buildAvg, buildMax, ame77_verdict, memoryMB, ame488_availMB, ame488_jetsamLimitMB, (__bridge void *)l,
                   drawable.width, drawable.height, (double)l.contentsScale,
                   l.bounds.size.width, l.bounds.size.height, (int)inWindow);
+
+            // ★Task488：自适应 Jetsam 限额抬升。设备实测（GTNH 2.9.2，iPhone15,3 /
+            //   6GB / iOS 16.2）在 items 图集阶段足迹 3984MB 被静默击杀，而旧限额
+            //   仅 3656MB——预留常量跟不上重包的 native 增长。策略：剩余额度 < 400MB
+            //   且仍可抬升时，把限额抬到 足迹+1024（封顶 5120MB），由 memorystatus
+            //   内核接口/设备真实上限裁决成败；失败只记一次，不刷屏。这样既不硬编码
+            //   任何整合包，也能把设备允许的全部余量让给进程。
+            if (ame488_availMB > 0) {
+                static BOOL ame488_rearmDenied = NO;
+                if (ame488_availMB < 400.0 && ame488_jetsamLimitMB > 0 && !ame488_rearmDenied) {
+                    int ame488_want = (int)memoryMB + 1024;
+                    if (ame488_want > 5120) ame488_want = 5120;
+                    if (ame488_want > ame488_jetsamLimitMB) {
+                        int ame488_rc = memorystatus_control(MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT,
+                                                             getpid(), ame488_want, NULL, 0);
+                        if (ame488_rc == 0) {
+                            NSLog(@"[MemGuard] Task488 jetsam re-armed %d -> %d MB (phys=%.0fMB avail=%.0fMB)",
+                                  ame488_jetsamLimitMB, ame488_want, memoryMB, ame488_availMB);
+                            ame488_jetsamLimitMB = ame488_want;
+                        } else {
+                            ame488_rearmDenied = YES;
+                            NSLog(@"[MemGuard] Task488 jetsam re-arm DENIED (want=%dMB phys=%.0fMB avail=%.0fMB errno=%d) -- device ceiling reached",
+                                  ame488_want, memoryMB, ame488_availMB, errno);
+                        }
+                    }
+                }
+            }
 
             // ★ Task233（反馈 #3 纠偏）：渲染停滞看门狗——MobileGL 26.x 进
             //   世界的概率性冻结（4bdd916 双会话实证：ENTER_WORLD 后 JVM
