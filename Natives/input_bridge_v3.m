@@ -334,10 +334,17 @@ static void pushSDLMouseMotion(float x, float y, float xrel, float yrel) {
     ev.y = ame51_px_to_pt(y);
     ev.xrel = ame51_px_to_pt(xrel);    // 增量同口径换算
     ev.yrel = ame51_px_to_pt(yrel);
-    pSDL_PushEvent((void*)&ev);
+    if (!pSDL_PushEvent((void*)&ev)) {
+        // ★Task490：SDL 拒收（队列满/过滤/windowID 不匹配）——推送侧有入口
+        //   日志但 MC 消费侧没有时，这一行直接定位"事件在推送就被丢了"。
+        static _Atomic unsigned long s_t490RejMotion = 0;
+        unsigned long rn = atomic_fetch_add(&s_t490RejMotion, 1) + 1;
+        if (rn <= 10 || rn % 100 == 0) {
+            NSLog(@"[Task490] SDL_PushEvent REJECTED motion #%lu win=%u x=%.0f y=%.0f",
+                  rn, (unsigned)ev.windowID, x, y);
+        }
+    }
 }
-
-// Push a mouse button event into SDL's event queue
 // sdlButton: 1=left, 2=middle, 3=right (SDL convention)
 static void pushSDLMouseButton(uint8_t sdlButton, bool down, float x, float y) {
     if (!pSDL_PushEvent || !g_sdlWindow) return;
@@ -352,7 +359,14 @@ static void pushSDLMouseButton(uint8_t sdlButton, bool down, float x, float y) {
     ev.clicks = 1;
     ev.x = ame51_px_to_pt(x);          // Task51: 触控像素 -> SDL 窗口点
     ev.y = ame51_px_to_pt(y);
-    pSDL_PushEvent((void*)&ev);
+    if (!pSDL_PushEvent((void*)&ev)) {
+        static _Atomic unsigned long s_t490RejButton = 0;
+        unsigned long rn = atomic_fetch_add(&s_t490RejButton, 1) + 1;
+        if (rn <= 10 || rn % 100 == 0) {
+            NSLog(@"[Task490] SDL_PushEvent REJECTED button #%lu win=%u btn=%d down=%d x=%.0f y=%.0f",
+                  rn, (unsigned)ev.windowID, (int)sdlButton, (int)down, x, y);
+        }
+    }
 }
 
 // Task 53（输入修复）：SDL3 键事件的 key 字段（SDL_Keycode）。MC/RenderPearl
@@ -484,7 +498,14 @@ static void pushSDLKeyboardEvent(SDL3_Scancode scancode, bool down) {
     ev.mod = pSDL_GetModState ? pSDL_GetModState() : 0;
     ev.down = down;
     ev.repeat = false;
-    pSDL_PushEvent((void*)&ev);
+    if (!pSDL_PushEvent((void*)&ev)) {
+        static _Atomic unsigned long s_t490RejKey = 0;
+        unsigned long rn = atomic_fetch_add(&s_t490RejKey, 1) + 1;
+        if (rn <= 10 || rn % 100 == 0) {
+            NSLog(@"[Task490] SDL_PushEvent REJECTED key #%lu win=%u scancode=%d down=%d",
+                  rn, (unsigned)ev.windowID, (int)scancode, (int)down);
+        }
+    }
 }
 
 // ============================================================================
@@ -2193,9 +2214,9 @@ void CallbackBridge_nativeSendCursorPos(char event, CGFloat x, CGFloat y) {
     static int cursorSendCount = 0;
     cursorSendCount++;
     if (cursorSendCount <= 10 || cursorSendCount % 50 == 0) {
-        NSLog(@"[InputDiag] sendCursorPos #%d: event=%d x=%.1f y=%.1f GLFW_invoke_CursorPos=%p isInputReady=%d g_sdlWindow=%p isGrabbing=%d",
+        NSLog(@"[InputDiag] sendCursorPos #%d: event=%d x=%.1f y=%.1f GLFW_invoke_CursorPos=%p isInputReady=%d g_sdlWindow=%p winID=%u isGrabbing=%d",
             cursorSendCount, event, x, y,
-            (void*)GLFW_invoke_CursorPos, isInputReady, g_sdlWindow, isGrabbing);
+            (void*)GLFW_invoke_CursorPos, isInputReady, g_sdlWindow, (unsigned)getSDLWindowID(), isGrabbing);
     }
 
     // Sync isGrabbing from SDL's relative mouse mode (MC 26.3 uses SDL, not GLFW).
@@ -2556,6 +2577,16 @@ void CallbackBridge_nativeSendKey(int key, int scancode, int action, int mods) {
 }
 
 void CallbackBridge_nativeSendMouseButton(int button, int action, int mods) {
+    // ★Task490：点击事件入口采样——只有 sendCursorPos 而没有本行 = 点击手势
+    //   没触发（surfaceOnClick 的 shouldTriggerClick/enableMouseGestures/
+    //   gesture_tap_action 门控），不是 SDL 链路问题。
+    static int t490MbCount = 0;
+    t490MbCount++;
+    if (t490MbCount <= 20 || t490MbCount % 50 == 0) {
+        NSLog(@"[Task490] sendMouseButton #%d button=%d action=%d isInputReady=%d sdlWin=%p winID=%u isGrabbing=%d",
+              t490MbCount, button, action, isInputReady, g_sdlWindow,
+              (unsigned)getSDLWindowID(), isGrabbing);
+    }
     // Path A: GLFW callbacks (older MC versions)
     if (isInputReady) {
         if (button == -1) {
