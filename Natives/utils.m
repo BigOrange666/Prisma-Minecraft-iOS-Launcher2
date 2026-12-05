@@ -1186,31 +1186,31 @@ int ame173_safeHeapCeilingMB(void) {
             }
             if (ame355_footMB >= 0) {
                 int ame355_limitMB = availMB + (int)ame355_footMB;
-                // ★Task489：entitled 构建改用【物理内存稳定口径】，不再用
-                //   available+phys_footprint。实测同一台机（iPhone15,3 / 6GB /
-                //   iOS 16.2）冷启动可读出 4095MB 与 3071MB 两种值——差值就是
-                //   后台应用占用的内存，available 是"现在还剩多少"而不是
-                //   "进程上限"。据此算顶会随系统压力塌到 1151MB，把 GTNH 压到
-                //   CodeChickenCore 的 2GB 硬门槛以下 → 启动直接 abort（用户报的
-                //   "限制内存导致无法启动"）。increased-memory-limit 的实测比例
-                //   约 0.68，取 0.66 作稳定上界。非 entitled 构建仍用瞬态口径
-                //   （它们本来就抬不动限额，瞬态就是真实约束）。
+                // ★Task489/493：entitled 构建改用【物理内存稳定口径】，不再用
+                //   available+phys_footprint（后者是"现在还剩多少"，后台应用一占
+                //   就少约 1GB，曾把堆压到 1151MB、低于 CodeChickenCore 2GB 门槛）。
+                //   设备实测（iPhone15,3 / 6GB）：memorystatus_control 可把限额抬到
+                //   5120MB（≈0.91×物理 5618MB）；GTNH 烘焙期 native ≈2.56GB。
+                //   Task493 把比例 0.66→0.91、预留 1800→2600（贴合实测 native），
+                //   6GB 机上限 ≈2512MB——官方推荐的 2.5GB 终于可选；2048 下限仍由
+                //   ame141 的 2GB 地板兜底。非 entitled 构建仍用瞬态口径。
                 BOOL ame489_entitled =
                     getEntitlementValue(@"com.apple.private.memorystatus") ||
                     getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit");
                 if (ame489_entitled) {
                     long long ame489_physMB = (long long)(NSProcessInfo.processInfo.physicalMemory >> 20);
-                    int ame489_stable = (int)(ame489_physMB * 0.66);
+                    int ame489_stable = (int)(ame489_physMB * 0.91);
                     if (ame489_stable > 0) {
-                        NSLog(@"[Task489] entitled: stable cap %dMB (phys %lldMB x 0.66) replaces transient cap %dMB (available %dMB + phys %lldMB)",
+                        NSLog(@"[Task489] entitled: stable cap %dMB (phys %lldMB x 0.91) replaces transient cap %dMB (available %dMB + phys %lldMB)",
                               ame489_stable, ame489_physMB, ame355_limitMB, availMB, ame355_footMB);
                         ame355_limitMB = ame489_stable;
                     }
                 }
-                // native 预留 1800MB：GTNH 2.9.2 实测 native ~1.63GB（堆 2156MB
-                // 时足迹 3787MB），1800 = 实测 + 约 170MB 余量。
-                ceilingMB = ame355_limitMB - 1800;
-                NSLog(@"[Task355] safe heap ceiling: cap=%dMB -> Xmx ceiling %dMB (native reserve 1800MB, no floor on authoritative path)",
+                // native 预留 2600MB：GTNH 2.9.2 烘焙期实测 native ≈2.56GB
+                // （足迹 4605MB − 堆 2048MB），2600 = 实测 + 约 40MB 余量；堆上限
+                // 因此 = 设备可用限额 − 2600（6GB 机 ≈2512MB）。
+                ceilingMB = ame355_limitMB - 2600;
+                NSLog(@"[Task355] safe heap ceiling: cap=%dMB -> Xmx ceiling %dMB (native reserve 2600MB, no floor on authoritative path)",
                       ame355_limitMB, ceilingMB);
             } else {
                 ceilingMB = availMB - 1200;
