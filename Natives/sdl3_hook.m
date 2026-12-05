@@ -1522,6 +1522,25 @@ static bool ame_SDL_PollEvent(void *event) {
             //   Task59 采样口径不变。
             if (type >= 0x400 && type <= 0x402) {
                 uint32_t ame325_res = *(const uint32_t *)((const char *)event + 4);
+                // ★Task490（输入消费侧采样）：主菜单可见但点/触无响应——推送侧
+                //   （input_bridge sendCursorPos/sendKey）只能证明"发了"，这里证明
+                //   "MC 从队列实际取走了什么"。src=launcher 表示 reserved==0xA1
+                //   （启动器推送），native-sdl 表示 SDL UIKit 原生合成。对照
+                //   sendCursorPos 的落点窗口 ID：入口有、这里零 → 队列/windowID
+                //   不匹配；两边都有但按钮不动 → 坐标/事件字段问题。motion 高频，
+                //   前 10 条 + 每 50 条抽样；reserved 复位前读。
+                static _Atomic unsigned long s_t490Mouse = 0;
+                unsigned long t490n = atomic_fetch_add(&s_t490Mouse, 1) + 1;
+                if (t490n <= 10 || t490n % 50 == 0) {
+                    uint32_t t490wid = *(const uint32_t *)((const char *)event + 16);
+                    float t490x = *(const float *)((const char *)event + 28);
+                    float t490y = *(const float *)((const char *)event + 32);
+                    int t490btn = (type == 0x400) ? -1 : (int)(*(const uint8_t *)((const char *)event + 24));
+                    int t490down = (type == 0x400) ? -1 : (int)(*(const uint8_t *)((const char *)event + 25));
+                    NSLog(@"[Task490] mouse consumed #%lu type=0x%x src=%s win=%u x=%.0f y=%.0f btn=%d down=%d",
+                          t490n, type, (ame325_res == 0xA1) ? "launcher" : "native-sdl",
+                          (unsigned)t490wid, t490x, t490y, t490btn, t490down);
+                }
                 if (ame325_res == 0xA1) {
                     *(uint32_t *)((char *)event + 4) = 0;   // 复位（reserved 契约保持干净）
                 } else {
@@ -1550,6 +1569,11 @@ static bool ame_SDL_PollEvent(void *event) {
                     uint32_t kwid = *(const uint32_t *)((const char *)event + 16);
                     NSDebugLog(@"[SDLHook] Task64 key consumed #%lu type=0x%x scancode=%d key=%u down=%d windowID=%u (MC-side)",
                                (unsigned long)kn, type, ksc, kkey, kdown, (unsigned)kwid);
+                    // ★Task490：NSDebugLog 默认不可见；键盘消费侧用 NSLog 抽样落盘
+                    if (kn <= 20 || kn % 100 == 0) {
+                        NSLog(@"[Task490] key consumed #%lu type=0x%x scancode=%d key=%u down=%d win=%u",
+                              (unsigned long)kn, type, ksc, kkey, kdown, (unsigned)kwid);
+                    }
                 }
             }
             // ★ Task254（反馈 4 取证）：文本类事件 MC 侧消费全量落日志——
@@ -1584,6 +1608,15 @@ static bool ame_SDL_PollEvent(void *event) {
                     NSDebugLog(@"[SDLHook] SDL_PollEvent #%lu type=0x%x (sampled, event loop alive)",
                                (unsigned long)n, type);
                 }
+            }
+        }
+        // ★Task490：事件泵存活心跳（每 600 条一次）——确认 MC 持续在 PollEvent。
+        //   与消费侧采样配合：泵活着但零 launcher 事件 = 推送没进这个队列。
+        {
+            static _Atomic unsigned long s_t490Poll = 0;
+            unsigned long t490p = atomic_fetch_add(&s_t490Poll, 1) + 1;
+            if (t490p % 600 == 0) {
+                NSLog(@"[Task490] poll summary #%lu events (MC event loop alive)", t490p);
             }
         }
         return r;
