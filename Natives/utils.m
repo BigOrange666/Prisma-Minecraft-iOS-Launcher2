@@ -1175,7 +1175,8 @@ int ame173_safeHeapCeilingMB(void) {
             //   当前 phys_footprint（TASK_VM_INFO，mach/mach.h 已引入）=
             //   jetsam 限额的稳定口径，与调用时机无关；increased-memory-limit
             //   扩展权限的抬升照实反映，无权限包维持系统默认限额。
-            //   天花板语义不变：上限 − 1.2GB 原生预留 = 可安全承诺的 -Xmx。
+            //   天花板语义不变：上限 − 原生预留 = 可安全承诺的 -Xmx（Task489 起
+            //   预留 1.8GB；★但 entitled 构建的"上限"改用物理内存稳定口径，见下）。
             int64_t ame355_footMB = -1;
             task_vm_info_data_t ame355_vmInfo;
             mach_msg_type_number_t ame355_vmCount = TASK_VM_INFO_COUNT;
@@ -1185,9 +1186,32 @@ int ame173_safeHeapCeilingMB(void) {
             }
             if (ame355_footMB >= 0) {
                 int ame355_limitMB = availMB + (int)ame355_footMB;
-                ceilingMB = ame355_limitMB - 1200;
-                NSLog(@"[Task355] safe heap ceiling: jetsam limit=%dMB (available=%dMB + phys_footprint=%lldMB) -> Xmx ceiling %dMB (native reserve 1200MB, no floor on authoritative path)",
-                      ame355_limitMB, availMB, ame355_footMB, ceilingMB);
+                // ★Task489：entitled 构建改用【物理内存稳定口径】，不再用
+                //   available+phys_footprint。实测同一台机（iPhone15,3 / 6GB /
+                //   iOS 16.2）冷启动可读出 4095MB 与 3071MB 两种值——差值就是
+                //   后台应用占用的内存，available 是"现在还剩多少"而不是
+                //   "进程上限"。据此算顶会随系统压力塌到 1151MB，把 GTNH 压到
+                //   CodeChickenCore 的 2GB 硬门槛以下 → 启动直接 abort（用户报的
+                //   "限制内存导致无法启动"）。increased-memory-limit 的实测比例
+                //   约 0.68，取 0.66 作稳定上界。非 entitled 构建仍用瞬态口径
+                //   （它们本来就抬不动限额，瞬态就是真实约束）。
+                BOOL ame489_entitled =
+                    getEntitlementValue(@"com.apple.private.memorystatus") ||
+                    getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit");
+                if (ame489_entitled) {
+                    long long ame489_physMB = (long long)(NSProcessInfo.processInfo.physicalMemory >> 20);
+                    int ame489_stable = (int)(ame489_physMB * 0.66);
+                    if (ame489_stable > 0) {
+                        NSLog(@"[Task489] entitled: stable cap %dMB (phys %lldMB x 0.66) replaces transient cap %dMB (available %dMB + phys %lldMB)",
+                              ame489_stable, ame489_physMB, ame355_limitMB, availMB, ame355_footMB);
+                        ame355_limitMB = ame489_stable;
+                    }
+                }
+                // native 预留 1800MB：GTNH 2.9.2 实测 native ~1.63GB（堆 2156MB
+                // 时足迹 3787MB），1800 = 实测 + 约 170MB 余量。
+                ceilingMB = ame355_limitMB - 1800;
+                NSLog(@"[Task355] safe heap ceiling: cap=%dMB -> Xmx ceiling %dMB (native reserve 1800MB, no floor on authoritative path)",
+                      ame355_limitMB, ceilingMB);
             } else {
                 ceilingMB = availMB - 1200;
                 NSLog(@"[Task173] safe heap ceiling: os_proc_available_memory=%dMB -> Xmx ceiling %dMB (task_info unavailable, legacy transient reading; native reserve 1200MB)",
@@ -1233,37 +1257,37 @@ int ame141_currentLaunchAllocMem(void) {
         // 小堆在加载界面静默 GC 空转。
         BOOL raisedCeiling = getEntitlementValue(@"com.apple.private.memorystatus")
             || getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit");
-        CGFloat autoRatio = raisedCeiling ? 0.5 : 0.25;
+        CGFloat autoRatio = raisedCeiling ? 0.35 : 0.25;
         mem = (int)roundf((NSProcessInfo.processInfo.physicalMemory >> 20) * autoRatio);
-        NSLog(@"[Task141] launch memory from auto ratio: %d MB", mem);
+        NSLog(@"[Task141] launch memory from auto ratio: %d MB (ratio %.2f)", mem, autoRatio);
     }
     // 防呆下限（upstream 同款）：滑条存档损坏读出极小值时保住 MC 最低可启动堆。
     if (mem < 256) mem = 256;
-    // Task223 上游同步（upstream 455c3f5a0 后续 [fix/memorystatus-gate]）：
-    // 带 com.apple.private.memorystatus entitlement 的构建【不钳】——
-    // SurfaceViewController 的 updateJetsamControl 会用 memorystatus_control
-    // 把 jetsam 任务限额提到 mem + 1024（越狱设备实证可设）。此时按冷启动
-    // os_proc_available_memory 算出的堆顶钳制反而有害：用户手动调大的实例
-    // 内存会被压回未抬升前的旧口径，制造 limit 偏低的低顶。无 entitlement
-    // （限额提不上去，只能吃系统默认）时保持钳制作为安全网；
-    // increased-memory-limit 路径的抬升会被 os_proc_available_memory 权威
-    // 读数如实反映，钳制依然准确。AMETHYST_MEM_NO_CLAMP=1 为调试逃生门。
-    const char *ame223_noClamp = getenv("AMETHYST_MEM_NO_CLAMP");
-    BOOL ame223_canRaiseJetsamLimit = getEntitlementValue(@"com.apple.private.memorystatus");
-    if (ame223_canRaiseJetsamLimit) {
-        NSLog(@"[Task173] memorystatus entitlement present -- jetsam limit will be raised to %d MB (allocmem %d + 1024 native); heap clamp bypassed",
-              mem + 1024, mem);
-        return mem;
+    // ★Task489：1.7.10 重包（CodeChickenCore）有 2GB 硬门槛，低于它启动必
+    //   abort（设备实录：allocated 1.1GB → "You should have at least 2.0 GB
+    //   of RAM" → RFB 线程抛异常退出）。上一版把上限算成 1151MB、滑条上限
+    //   缩到 1663MB，用户把滑条拉满也只有 1663 → 依旧低于门槛。对 ≥4GB 的
+    //   设备，堆与安全上限都不得低于 2048MB：堆小只是慢，低于门槛是根本启不来。
+    long long ame489_physMB = (long long)(NSProcessInfo.processInfo.physicalMemory >> 20);
+    const int ame489_startFloor = 2048;
+    if (ame489_physMB >= 4096 && mem < ame489_startFloor) {
+        NSLog(@"[Task489] heap %dMB below 2048MB start floor on %lldMB device -- raising to %dMB",
+              mem, ame489_physMB, ame489_startFloor);
+        mem = ame489_startFloor;
     }
+    // 钳制：保留 Task173 的 Jetsam 安全上限语义，但上限本身也不许低于启动门槛。
+    const char *ame223_noClamp = getenv("AMETHYST_MEM_NO_CLAMP");
     if (ame223_noClamp && ame223_noClamp[0] == '1') {
         NSLog(@"[Task173] AMETHYST_MEM_NO_CLAMP=1 -- heap clamp bypassed (debug escape hatch)");
         return mem;
     }
-    // Task173：Jetsam 安全钳制（惊变100天根修）。
     int ame173_ceiling = ame173_safeHeapCeilingMB();
+    if (ame489_physMB >= 4096 && ame173_ceiling < ame489_startFloor) {
+        ame173_ceiling = ame489_startFloor;
+    }
     if (mem > ame173_ceiling) {
-        NSLog(@"[Task173] launch memory %dMB exceeds safe ceiling %dMB -- clamping (profile value preserved on disk)",
-              mem, ame173_ceiling);
+        NSLog(@"[Task173] launch memory %dMB exceeds safe ceiling %dMB -- clamping (entitlement=%d, profile value preserved on disk)",
+              mem, ame173_ceiling, (int)getEntitlementValue(@"com.apple.private.memorystatus"));
         dispatch_async(dispatch_get_main_queue(), ^{
             [NMToast showMessage:[NSString stringWithFormat:
                 localize(@"ame189.utils.mem_clamped", nil),
