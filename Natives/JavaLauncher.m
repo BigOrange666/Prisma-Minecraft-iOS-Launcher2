@@ -801,7 +801,17 @@ void init_loadCustomJvmFlags(int* argc, const char** argv) {
             ame255_customArgs = [ame255_customArgs stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
             NSLog(@"[JavaLauncher] Task255: JVM preset=custom -- injecting jvm_preset_custom_args");
             for (NSString *arg in [ame255_customArgs componentsSeparatedByString:@" "]) {
-                ame255_pushFlag([arg stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+                NSString *ame492_arg = [arg stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                // ★Task492：本输入框 placeholder 是 '-XX:+UseZGC …'（带前导 '-'），
+                //   但 ame255_pushFlag 会无条件再补一个 '-'——用户按占位符/维基
+                //   写 '-XX:+UseCompactObjectHeaders' 就变成 '--XX:...'，JVM 报
+                //   Unrecognized option 直接退出（设备日志 2026-12-06 02:35 实录）。
+                //   这里先剥掉恰好一个前导 '-'，pushFlag 再加回：'-XX:...' 与
+                //   'XX:...' 都成立；'--add-opens' 剥成 '-add-opens' 后仍正确还原。
+                if (ame492_arg.length > 1 && [ame492_arg hasPrefix:@"-"]) {
+                    ame492_arg = [ame492_arg substringFromIndex:1];
+                }
+                ame255_pushFlag(ame492_arg);
             }
         } else {
             NSLog(@"[JavaLauncher] Task255: JVM preset=custom but jvm_preset_custom_args empty (GC tuning skipped, JVM defaults apply)");
