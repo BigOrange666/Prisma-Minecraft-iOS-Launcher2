@@ -123,6 +123,11 @@ typedef bool (*ame_fn_SDL_PollEvent)(void *event);
 typedef int  (*ame_fn_SDL_PeepEvents)(void *events, int numevents, int action, uint32_t minType, uint32_t maxType);
 typedef bool (*ame_fn_SDL_WaitEvent)(void *event);
 typedef bool (*ame_fn_SDL_WaitEventTimeout)(void *event, int timeoutMS);
+// ★Task495：SDL 内部鼠标态查询钩子（SDL_PushEvent 只入队、不更新这些状态）。
+//   SDL_MouseButtonFlags 是 Uint32（1<<(button-1)），出参 x/y 为窗口坐标。
+typedef uint32_t (*ame_fn_SDL_GetMouseState)(float *x, float *y);
+typedef uint32_t (*ame_fn_SDL_GetGlobalMouseState)(float *x, float *y);
+typedef uint32_t (*ame_fn_SDL_GetRelativeMouseState)(float *x, float *y);
 // Task 50：SDL_WindowFlags 是 Uint32（SDL_video.h）
 typedef unsigned int (*ame_fn_SDL_GetWindowFlags)(void *window);
 // Task 65：SDL_GetWindowFromEvent（SDL_events.h：const SDL_Event* -> SDL_Window*）
@@ -180,6 +185,10 @@ static ame_fn_SDL_PollEvent ame_real_PollEvent = NULL;
 static ame_fn_SDL_PeepEvents ame_real_PeepEvents = NULL;
 static ame_fn_SDL_WaitEvent ame_real_WaitEvent = NULL;
 static ame_fn_SDL_WaitEventTimeout ame_real_WaitEventTimeout = NULL;
+// ★Task495：SDL 内部鼠标态查询钩子的真实函数指针
+static ame_fn_SDL_GetMouseState ame_real_GetMouseState = NULL;
+static ame_fn_SDL_GetGlobalMouseState ame_real_GetGlobalMouseState = NULL;
+static ame_fn_SDL_GetRelativeMouseState ame_real_GetRelativeMouseState = NULL;
 static ame_fn_SDL_GetWindowFlags ame_real_GetWindowFlags = NULL;
 // Task 65：键盘事件窗口句柄解析救援（实现见 5) 节）
 static ame_fn_SDL_GetWindowFromEvent ame_real_GetWindowFromEvent = NULL;
@@ -481,6 +490,10 @@ static bool ame_SDL_PollEvent(void *event);
 static int  ame_SDL_PeepEvents(void *events, int numevents, int action, uint32_t minType, uint32_t maxType);
 static bool ame_SDL_WaitEvent(void *event);
 static bool ame_SDL_WaitEventTimeout(void *event, int timeoutMS);
+// ★Task495：SDL 内部鼠标态查询钩子（实现见 6) 节末）
+static uint32_t ame_SDL_GetMouseState(float *x, float *y);
+static uint32_t ame_SDL_GetGlobalMouseState(float *x, float *y);
+static uint32_t ame_SDL_GetRelativeMouseState(float *x, float *y);
 static unsigned int ame_SDL_GetWindowFlags(void *window);   // Task 50（实现见 5) 节，供 maybeWrapWindowHook 前向引用）
 static void *ame_SDL_GetWindowFromEvent(const void *event); // Task 65（实现见 5) 节，键盘句柄解析救援）
 static bool ame_SDL_GetWindowSize(void *window, int *w, int *h);            // Task 61（实现见 5) 节）
@@ -539,6 +552,19 @@ static void ame_maybeWrapWindowHook(const char *name, void **out) {
         if (ame_real_WaitEventTimeout == NULL)
             ame_real_WaitEventTimeout = (ame_fn_SDL_WaitEventTimeout)*out;
         *out = (void *)ame_SDL_WaitEventTimeout;
+    } else if (strcmp(name, "SDL_GetMouseState") == 0) {
+        // ★Task495：合成鼠标态接管
+        if (ame_real_GetMouseState == NULL)
+            ame_real_GetMouseState = (ame_fn_SDL_GetMouseState)*out;
+        *out = (void *)ame_SDL_GetMouseState;
+    } else if (strcmp(name, "SDL_GetGlobalMouseState") == 0) {
+        if (ame_real_GetGlobalMouseState == NULL)
+            ame_real_GetGlobalMouseState = (ame_fn_SDL_GetGlobalMouseState)*out;
+        *out = (void *)ame_SDL_GetGlobalMouseState;
+    } else if (strcmp(name, "SDL_GetRelativeMouseState") == 0) {
+        if (ame_real_GetRelativeMouseState == NULL)
+            ame_real_GetRelativeMouseState = (ame_fn_SDL_GetRelativeMouseState)*out;
+        *out = (void *)ame_SDL_GetRelativeMouseState;
     } else if (strcmp(name, "SDL_GetWindowFlags") == 0) {
         if (ame_real_GetWindowFlags == NULL)
             ame_real_GetWindowFlags = (ame_fn_SDL_GetWindowFlags)*out;
@@ -1696,6 +1722,66 @@ static bool ame_SDL_WaitEventTimeout(void *event, int timeoutMS) {
         NSLog(@"[Task494] WaitEventTimeout(%d) -> %d type=0x%x", timeoutMS, (int)r, t);
     }
     return r;
+}
+
+// ============================================================================
+// ★Task495：SDL 内部鼠标态查询接管
+//
+// Task494 已证实：启动器推送的 0x400/0x401/0x402 事件经 SDL_PeepEvents 确实被
+// 游戏取走（含按下/抬起），但主菜单点按无反应。SDL_PushEvent 只把事件入队，
+// **不更新** SDL 内部的鼠标位置与按键位（SDL_GetMouseState / SDL_GetGlobalMouseState
+// 读的是内部状态）。1.7.10+lwjgl3ify 的 GLFW shim 若从 GetMouseState 读光标，
+// 就会一直拿到旧坐标 → 点击落点错、菜单无响应。这里把启动器的合成态（cursorX/
+// cursorY + 按键位）交给查询接口；无合成态时完全透传真实函数。
+// ============================================================================
+static uint32_t ame_SDL_GetMouseState(float *x, float *y) {
+    uint32_t realBtns = ame_real_GetMouseState ? ame_real_GetMouseState(x, y) : 0;
+    float rx = (x != NULL) ? *x : 0.0f;
+    float ry = (y != NULL) ? *y : 0.0f;
+    float sx = 0.0f, sy = 0.0f;
+    uint32_t sb = 0;
+    BOOL have = ame495_getSyntheticMouse(&sx, &sy, &sb);
+    static _Atomic unsigned long s_t495 = 0;
+    unsigned long c = atomic_fetch_add(&s_t495, 1) + 1;
+    if (c <= 20 || c % 200 == 0) {
+        NSLog(@"[Task495] GetMouseState real=(%.0f,%.0f) btn=0x%x synth=%d (%.0f,%.0f) btn=0x%x",
+              rx, ry, realBtns, (int)have, sx, sy, sb);
+    }
+    if (have) {
+        if (x != NULL) *x = sx;
+        if (y != NULL) *y = sy;
+        return sb;
+    }
+    return realBtns;
+}
+static uint32_t ame_SDL_GetGlobalMouseState(float *x, float *y) {
+    uint32_t realBtns = ame_real_GetGlobalMouseState ? ame_real_GetGlobalMouseState(x, y) : 0;
+    float rx = (x != NULL) ? *x : 0.0f;
+    float ry = (y != NULL) ? *y : 0.0f;
+    float sx = 0.0f, sy = 0.0f;
+    uint32_t sb = 0;
+    BOOL have = ame495_getSyntheticMouse(&sx, &sy, &sb);
+    static _Atomic unsigned long s_t495g = 0;
+    unsigned long c = atomic_fetch_add(&s_t495g, 1) + 1;
+    if (c <= 10 || c % 200 == 0) {
+        NSLog(@"[Task495] GetGlobalMouseState real=(%.0f,%.0f) synth=%d (%.0f,%.0f)",
+              rx, ry, (int)have, sx, sy);
+    }
+    if (have) {
+        if (x != NULL) *x = sx;
+        if (y != NULL) *y = sy;
+        return sb;
+    }
+    return realBtns;
+}
+static uint32_t ame_SDL_GetRelativeMouseState(float *x, float *y) {
+    uint32_t b = ame_real_GetRelativeMouseState ? ame_real_GetRelativeMouseState(x, y) : 0;
+    static _Atomic unsigned long s_t495r = 0;
+    unsigned long c = atomic_fetch_add(&s_t495r, 1) + 1;
+    if (c <= 10 || c % 200 == 0) {
+        NSLog(@"[Task495] GetRelativeMouseState dx=%.0f dy=%.0f", (x != NULL) ? *x : 0.0f, (y != NULL) ? *y : 0.0f);
+    }
+    return b;
 }
 
 #pragma mark - 7) Amethyst embed：把 SDL UIKit 视图嵌入宿主层级（Task 32 黑屏修复）
@@ -2934,6 +3020,28 @@ void *amethyst_sdl3_hook_resolve(void *handle, const char *name) {
         }
         NSLog(@"[SDLHook] hooked SDL_WaitEventTimeout (real=%p, Task494)", (void *)ame_real_WaitEventTimeout);
         return (void *)ame_SDL_WaitEventTimeout;
+    }
+    // ★Task495：SDL 内部鼠标态查询接管（合成坐标/按键位）
+    if (strcmp(name, "SDL_GetMouseState") == 0) {
+        if (ame_real_GetMouseState == NULL) {
+            ame_real_GetMouseState = (ame_fn_SDL_GetMouseState)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_GetMouseState (real=%p, Task495)", (void *)ame_real_GetMouseState);
+        return (void *)ame_SDL_GetMouseState;
+    }
+    if (strcmp(name, "SDL_GetGlobalMouseState") == 0) {
+        if (ame_real_GetGlobalMouseState == NULL) {
+            ame_real_GetGlobalMouseState = (ame_fn_SDL_GetGlobalMouseState)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_GetGlobalMouseState (real=%p, Task495)", (void *)ame_real_GetGlobalMouseState);
+        return (void *)ame_SDL_GetGlobalMouseState;
+    }
+    if (strcmp(name, "SDL_GetRelativeMouseState") == 0) {
+        if (ame_real_GetRelativeMouseState == NULL) {
+            ame_real_GetRelativeMouseState = (ame_fn_SDL_GetRelativeMouseState)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_GetRelativeMouseState (real=%p, Task495)", (void *)ame_real_GetRelativeMouseState);
+        return (void *)ame_SDL_GetRelativeMouseState;
     }
     if (strcmp(name, "SDL_GetWindowFlags") == 0) {
         if (ame_real_GetWindowFlags == NULL) {

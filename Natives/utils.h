@@ -453,6 +453,11 @@ bool ame_gl_surface_transposed();
 bool pojavIsActualVulkanPath();
 
 void CallbackBridge_nativeSetInputReady(BOOL inputReady);
+// ★Task495：向 sdl3_hook 的 SDL_GetMouseState/Global 钩子提供启动器的合成鼠标态
+//   （SDL_PushEvent 只入队、不更新 SDL 内部鼠标位置/按键位；1.7.10+lwjgl3ify 的
+//   GLFW shim 若从 GetMouseState 读光标，就会一直读到旧坐标 → 点击落点错）。
+//   返回 YES 表示启动器已推送过至少一次移动，出参填 cursorX/cursorY 与按键位。
+BOOL ame495_getSyntheticMouse(float *x, float *y, uint32_t *buttons);
 BOOL CallbackBridge_nativeSendChar(jchar codepoint /* jint codepoint */);
 BOOL CallbackBridge_nativeSendCharMods(jchar codepoint, int mods);
 // Task83：控件按钮键盘打字支持——executebtn 在按键按下时对本键补发

@@ -321,8 +321,15 @@ static float ame51_px_to_pt(float v) {
 // adaptiveScale 链已修正）——PollEvent 出口见标记直通不复大（B 链 SDL 原生
 // 触摸才需要 scale-mode 补偿，见 sdl3_hook.m ame325_scaleFixSDLMouseEvent）。
 #define AME325_LAUNCHER_PUSHED 0xA1u
+// ★Task495：启动器合成鼠标状态（供 sdl3_hook 的 SDL_GetMouseState 钩子读取）。
+//   SDL_PushEvent 只把事件入队，不更新 SDL 内部的鼠标位置/按键位；若游戏侧
+//   GLFW shim 从 GetMouseState 读光标，就会一直读到旧坐标。
+static BOOL ame495_haveSynthetic = NO;
+static uint32_t ame495_buttonMask = 0;
+
 static void pushSDLMouseMotion(float x, float y, float xrel, float yrel) {
     if (!pSDL_PushEvent || !g_sdlWindow) return;
+    ame495_haveSynthetic = YES;
     SDL3_MouseMotionEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = SDL3_EVENT_MOUSE_MOTION;
@@ -365,6 +372,11 @@ static void pushSDLMouseButton(uint8_t sdlButton, bool down, float x, float y) {
     ev.button = sdlButton;
     ev.down = down;
     ev.clicks = 1;
+    if (sdlButton >= 1 && sdlButton <= 32) {
+        // ★Task495：同步合成按键位（SDL_MouseButtonFlags = 1<<(button-1)）
+        if (down) ame495_buttonMask |= (1u << (sdlButton - 1));
+        else      ame495_buttonMask &= ~(1u << (sdlButton - 1));
+    }
     ev.x = ame51_px_to_pt(x);          // Task51: 触控像素 -> SDL 窗口点
     ev.y = ame51_px_to_pt(y);
     if (!pSDL_PushEvent((void*)&ev)) {
@@ -375,6 +387,15 @@ static void pushSDLMouseButton(uint8_t sdlButton, bool down, float x, float y) {
                   rn, (unsigned)ev.windowID, (int)sdlButton, (int)down, x, y);
         }
     }
+}
+
+// ★Task495：把启动器的合成鼠标态交给 sdl3_hook 的 SDL_GetMouseState 钩子。
+BOOL ame495_getSyntheticMouse(float *x, float *y, uint32_t *buttons) {
+    if (!ame495_haveSynthetic) return NO;
+    if (x != NULL) *x = (float)cursorX;
+    if (y != NULL) *y = (float)cursorY;
+    if (buttons != NULL) *buttons = ame495_buttonMask;
+    return YES;
 }
 
 // Task 53（输入修复）：SDL3 键事件的 key 字段（SDL_Keycode）。MC/RenderPearl
