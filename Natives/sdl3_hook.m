@@ -118,6 +118,11 @@ typedef bool (*ame_fn_SDL_SetWindowSize)(void *window, int w, int h);
 typedef bool (*ame_fn_SDL_SetWindowPosition)(void *window, int x, int y);
 typedef bool (*ame_fn_SDL_SetWindowFullscreen)(void *window, bool fullscreen);
 typedef bool (*ame_fn_SDL_PollEvent)(void *event);
+// ★Task494：事件取用路径取证——1.7.10+lwjgl3ify 主循环可能不用 SDL_PollEvent
+//   而走 PeepEvents / WaitEvent(Timeout)，导致 Task490 的消费侧采样恒为 0。
+typedef int  (*ame_fn_SDL_PeepEvents)(void *events, int numevents, int action, uint32_t minType, uint32_t maxType);
+typedef bool (*ame_fn_SDL_WaitEvent)(void *event);
+typedef bool (*ame_fn_SDL_WaitEventTimeout)(void *event, int timeoutMS);
 // Task 50：SDL_WindowFlags 是 Uint32（SDL_video.h）
 typedef unsigned int (*ame_fn_SDL_GetWindowFlags)(void *window);
 // Task 65：SDL_GetWindowFromEvent（SDL_events.h：const SDL_Event* -> SDL_Window*）
@@ -171,6 +176,10 @@ static ame_fn_SDL_SetWindowSize ame_real_SetWindowSize = NULL;
 static ame_fn_SDL_SetWindowPosition ame_real_SetWindowPosition = NULL;
 static ame_fn_SDL_SetWindowFullscreen ame_real_SetWindowFullscreen = NULL;
 static ame_fn_SDL_PollEvent ame_real_PollEvent = NULL;
+// ★Task494：事件取用路径钩子的真实函数指针
+static ame_fn_SDL_PeepEvents ame_real_PeepEvents = NULL;
+static ame_fn_SDL_WaitEvent ame_real_WaitEvent = NULL;
+static ame_fn_SDL_WaitEventTimeout ame_real_WaitEventTimeout = NULL;
 static ame_fn_SDL_GetWindowFlags ame_real_GetWindowFlags = NULL;
 // Task 65：键盘事件窗口句柄解析救援（实现见 5) 节）
 static ame_fn_SDL_GetWindowFromEvent ame_real_GetWindowFromEvent = NULL;
@@ -468,6 +477,10 @@ static bool ame_SDL_SetWindowSize(void *window, int w, int h);
 static bool ame_SDL_SetWindowPosition(void *window, int x, int y);
 static bool ame_SDL_SetWindowFullscreen(void *window, bool fullscreen);
 static bool ame_SDL_PollEvent(void *event);
+// ★Task494：PeepEvents / WaitEvent(Timeout) 取用路径钩子（实现见 6) 窗口生命周期节末）
+static int  ame_SDL_PeepEvents(void *events, int numevents, int action, uint32_t minType, uint32_t maxType);
+static bool ame_SDL_WaitEvent(void *event);
+static bool ame_SDL_WaitEventTimeout(void *event, int timeoutMS);
 static unsigned int ame_SDL_GetWindowFlags(void *window);   // Task 50（实现见 5) 节，供 maybeWrapWindowHook 前向引用）
 static void *ame_SDL_GetWindowFromEvent(const void *event); // Task 65（实现见 5) 节，键盘句柄解析救援）
 static bool ame_SDL_GetWindowSize(void *window, int *w, int *h);            // Task 61（实现见 5) 节）
@@ -513,6 +526,19 @@ static void ame_maybeWrapWindowHook(const char *name, void **out) {
         if (ame_real_PollEvent == NULL)
             ame_real_PollEvent = (ame_fn_SDL_PollEvent)*out;
         *out = (void *)ame_SDL_PollEvent;
+    } else if (strcmp(name, "SDL_PeepEvents") == 0) {
+        // ★Task494：事件取用路径取证
+        if (ame_real_PeepEvents == NULL)
+            ame_real_PeepEvents = (ame_fn_SDL_PeepEvents)*out;
+        *out = (void *)ame_SDL_PeepEvents;
+    } else if (strcmp(name, "SDL_WaitEvent") == 0) {
+        if (ame_real_WaitEvent == NULL)
+            ame_real_WaitEvent = (ame_fn_SDL_WaitEvent)*out;
+        *out = (void *)ame_SDL_WaitEvent;
+    } else if (strcmp(name, "SDL_WaitEventTimeout") == 0) {
+        if (ame_real_WaitEventTimeout == NULL)
+            ame_real_WaitEventTimeout = (ame_fn_SDL_WaitEventTimeout)*out;
+        *out = (void *)ame_SDL_WaitEventTimeout;
     } else if (strcmp(name, "SDL_GetWindowFlags") == 0) {
         if (ame_real_GetWindowFlags == NULL)
             ame_real_GetWindowFlags = (ame_fn_SDL_GetWindowFlags)*out;
@@ -1451,6 +1477,14 @@ static bool ame_SDL_PollEvent(void *event) {
         bool r = ame_real_PollEvent(event);
         if (!r || event == NULL) return r;
         uint32_t type = *(const uint32_t *)event;
+        // ★Task494：PollEvent 取用路径类型采样（与 PeepEvents/WaitEvent 三方对证）
+        {
+            static _Atomic unsigned long s_t494PollType = 0;
+            unsigned long tp = atomic_fetch_add(&s_t494PollType, 1) + 1;
+            if (tp <= 30 || tp % 200 == 0) {
+                NSLog(@"[Task494] PollEvent type=0x%x (pull path)", type);
+            }
+        }
         if (type == 0x209) {  // SDL_EVENT_WINDOW_MINIMIZED（SDL 3.4.0 实测枚举）
             static _Atomic unsigned long s_minDropCount = 0;
             unsigned long dn = atomic_fetch_add(&s_minDropCount, 1) + 1;
@@ -1621,6 +1655,47 @@ static bool ame_SDL_PollEvent(void *event) {
         }
         return r;
     }
+}
+
+// ============================================================================
+// ★Task494：事件取用路径取证（PeepEvents / WaitEvent / WaitEventTimeout）
+//
+// 设备实录（Task493，主菜单）：启动器 sendMouseButton 有 20 条（down/up 齐全），
+// SDL_PushEvent 无拒收，但 Task490 的 SDL_PollEvent 消费侧 mouse consumed = 0。
+// 说明 1.7.10+lwjgl3ify 的主循环可能不走 SDL_PollEvent。三个钩子只记录不改行为：
+//   action=0 ADDEVENT / 1 PEEKEVENT / 2 GETEVENT；n=取到条数；range=类型过滤。
+// 判读：PeepEvents(action=2) 有 n>0 且 range 不含 0x400 = 鼠标事件被类型过滤漏掉；
+//       WaitEvent(Timeout) 有记录 = 主循环走阻塞取；全零 = 根本不从 SDL 取事件。
+// ============================================================================
+static int ame_SDL_PeepEvents(void *events, int numevents, int action, uint32_t minType, uint32_t maxType) {
+    int n = ame_real_PeepEvents ? ame_real_PeepEvents(events, numevents, action, minType, maxType) : 0;
+    static _Atomic unsigned long s_t494Peep = 0;
+    unsigned long c = atomic_fetch_add(&s_t494Peep, 1) + 1;
+    if (c <= 20 || n > 0 || c % 200 == 0) {
+        uint32_t first = (n > 0 && events != NULL) ? *(const uint32_t *)events : 0;
+        NSLog(@"[Task494] PeepEvents #%lu action=%d n=%d range=[0x%x,0x%x] firstType=0x%x",
+              c, action, n, minType, maxType, first);
+    }
+    return n;
+}
+static bool ame_SDL_WaitEvent(void *event) {
+    bool r = ame_real_WaitEvent ? ame_real_WaitEvent(event) : false;
+    uint32_t t = (r && event != NULL) ? *(const uint32_t *)event : 0;
+    static _Atomic unsigned long s_t494Wait = 0;
+    if (atomic_fetch_add(&s_t494Wait, 1) < 20) {
+        NSLog(@"[Task494] WaitEvent -> %d type=0x%x", (int)r, t);
+    }
+    return r;
+}
+static bool ame_SDL_WaitEventTimeout(void *event, int timeoutMS) {
+    bool r = ame_real_WaitEventTimeout ? ame_real_WaitEventTimeout(event, timeoutMS) : false;
+    uint32_t t = (r && event != NULL) ? *(const uint32_t *)event : 0;
+    static _Atomic unsigned long s_t494WaitT = 0;
+    unsigned long c = atomic_fetch_add(&s_t494WaitT, 1) + 1;
+    if (c <= 20 || r) {
+        NSLog(@"[Task494] WaitEventTimeout(%d) -> %d type=0x%x", timeoutMS, (int)r, t);
+    }
+    return r;
 }
 
 #pragma mark - 7) Amethyst embed：把 SDL UIKit 视图嵌入宿主层级（Task 32 黑屏修复）
@@ -2837,6 +2912,28 @@ void *amethyst_sdl3_hook_resolve(void *handle, const char *name) {
         }
         NSDebugLog(@"[SDLHook] hooked SDL_PollEvent (real=%p)", (void *)ame_real_PollEvent);
         return (void *)ame_SDL_PollEvent;
+    }
+    // ★Task494：事件取用路径取证钩子（透传 + 采样日志）
+    if (strcmp(name, "SDL_PeepEvents") == 0) {
+        if (ame_real_PeepEvents == NULL) {
+            ame_real_PeepEvents = (ame_fn_SDL_PeepEvents)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_PeepEvents (real=%p, Task494)", (void *)ame_real_PeepEvents);
+        return (void *)ame_SDL_PeepEvents;
+    }
+    if (strcmp(name, "SDL_WaitEvent") == 0) {
+        if (ame_real_WaitEvent == NULL) {
+            ame_real_WaitEvent = (ame_fn_SDL_WaitEvent)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_WaitEvent (real=%p, Task494)", (void *)ame_real_WaitEvent);
+        return (void *)ame_SDL_WaitEvent;
+    }
+    if (strcmp(name, "SDL_WaitEventTimeout") == 0) {
+        if (ame_real_WaitEventTimeout == NULL) {
+            ame_real_WaitEventTimeout = (ame_fn_SDL_WaitEventTimeout)amethyst_orig_dlsym(handle, name);
+        }
+        NSLog(@"[SDLHook] hooked SDL_WaitEventTimeout (real=%p, Task494)", (void *)ame_real_WaitEventTimeout);
+        return (void *)ame_SDL_WaitEventTimeout;
     }
     if (strcmp(name, "SDL_GetWindowFlags") == 0) {
         if (ame_real_GetWindowFlags == NULL) {

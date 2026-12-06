@@ -348,6 +348,14 @@ static void pushSDLMouseMotion(float x, float y, float xrel, float yrel) {
 // sdlButton: 1=left, 2=middle, 3=right (SDL convention)
 static void pushSDLMouseButton(uint8_t sdlButton, bool down, float x, float y) {
     if (!pSDL_PushEvent || !g_sdlWindow) return;
+    // ★Task494：一次性打印推送事件类型常量，与游戏侧 SDL 的枚举值对证
+    static BOOL s_t494TypesLogged = NO;
+    if (!s_t494TypesLogged) {
+        s_t494TypesLogged = YES;
+        NSLog(@"[Task494] push type constants: motion=0x%x btnDown=0x%x btnUp=0x%x keyDown=0x%x keyUp=0x%x",
+              (unsigned)SDL3_EVENT_MOUSE_MOTION, (unsigned)SDL3_EVENT_MOUSE_BUTTON_DOWN,
+              (unsigned)SDL3_EVENT_MOUSE_BUTTON_UP, (unsigned)SDL3_EVENT_KEY_DOWN, (unsigned)SDL3_EVENT_KEY_UP);
+    }
     SDL3_MouseButtonEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = down ? SDL3_EVENT_MOUSE_BUTTON_DOWN : SDL3_EVENT_MOUSE_BUTTON_UP;
