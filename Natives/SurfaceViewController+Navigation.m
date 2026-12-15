@@ -358,6 +358,9 @@ static UIColor *ame244_snapshotTint(void) {
         [weakSelf toggleMenu];
     };
     self.gameMenuOverlay = overlay;
+    // ★Task495-B：HUD RES 段初始真值推送（问题 2：会话内调分辨率后 HUD
+    //   即时跟随；后续变化经 Ame495BResolutionTruthChanged 广播到达）。
+    [overlay ame495b_updateResolutionPercent:[self ame495b_liveResolutionPercent]];
 
     // Task229: style-switch broadcast re-applies (or removes) the floating
     // menu glass so toggling the launcher style reflects immediately.
@@ -1279,6 +1282,21 @@ static UIColor *ame244_snapshotTint(void) {
     NSInteger currentValue = [PLProfiles resolveKeyForCurrentProfile:@"resolution"].integerValue;
     if (currentValue <= 0) currentValue = 100;
 
+    // ★Task495-B（问题 2："分辨率在游戏中调整之后，界面仍显示 100%"）：
+    //   面板副题（game.menu.resolution.current = "当前生效：%ld%%"）与勾选
+    //   档的取值源改为【实时真值】（ame495b_liveResolutionPercent：Task255
+    //   对账后的 drawable/surface 比例反解）——存储偏好只是"请求值"，
+    //   两段式提交窗口期/转置闸拦写/Task340 门回落 next-launch 时二者脱节，
+    //   旧实现会在"当前生效"副题里撒谎。勾选档用真值 ±2 容差（drawable
+    //   偶数化/取整的 ±1px 漂移不再产生"无勾选档"空档态）；真值与存储请求
+    //   分歧时副题显示真值 + 日志取证（诚实回显，下次点选即重新收敛）。
+    NSInteger ame495b_live = [self ame495b_liveResolutionPercent];
+    if (ame495b_live != currentValue) {
+        NSLog(@"[Task495-B] resolution panel echo follows truth: live=%ld%% vs stored=%ld%% (profile+video.resolution)",
+              (long)ame495b_live, (long)currentValue);
+    }
+    NSInteger ame495b_echo = ame495b_live;
+
     // 复开幂等：已有面板先撤（防双面板叠层）
     UIView *ame339_old = objc_getAssociatedObject(self, kAme339ResPanelKey);
     if (ame339_old) {
@@ -1321,7 +1339,8 @@ static UIColor *ame244_snapshotTint(void) {
     [ame339_card addSubview:ame339_title];
 
     UILabel *ame339_sub = [[UILabel alloc] initWithFrame:CGRectMake(18.0, 40.0, ame339_cardW - 70.0, 18.0)];
-    ame339_sub.text = [NSString stringWithFormat:localize(@"game.menu.resolution.current", nil), (long)currentValue];
+    // ★Task495-B：副题 = 实时真值（"当前生效"不再可能显示未生效的请求值）
+    ame339_sub.text = [NSString stringWithFormat:localize(@"game.menu.resolution.current", nil), (long)ame495b_echo];
     ame339_sub.font = [UIFont systemFontOfSize:13.0];
     ame339_sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
     [ame339_card addSubview:ame339_sub];
@@ -1341,7 +1360,11 @@ static UIColor *ame244_snapshotTint(void) {
     CGFloat ame237_rowY = 74.0;
     for (NSUInteger ame339_i = 0; ame339_i < options.count; ame339_i++) {
         NSInteger ame339_value = [options[ame339_i] integerValue];
-        BOOL ame339_selected = (ame339_value == currentValue);
+        // ★Task495-B：勾选档 = 真值 ±2 容差（取整漂移不产生空档态）；
+        //   真值落在两档之间时高亮最近一档，副题仍显示精确真值。
+        BOOL ame339_selected = (abs(ame339_value - ame495b_echo) <= 2) ||
+            (ame339_i == 0 && ame495b_echo < [options[0] integerValue]) ||
+            (ame339_i == options.count - 1 && ame495b_echo > [options[options.count - 1] integerValue]);
         NSString *ame339_label = ame339_selected
             ? [NSString stringWithFormat:@"✓ %ld%%", (long)ame339_value]
             : [NSString stringWithFormat:@"%ld%%", (long)ame339_value];
@@ -1367,7 +1390,7 @@ static UIColor *ame244_snapshotTint(void) {
         ame339_card.transform = CGAffineTransformIdentity;
     }];
     NSLog(@"[GameMenu] Task339: resolution panel presented (current=%ld%%, view=%.0fx%.0f)",
-          (long)currentValue, self.view.bounds.size.width, self.view.bounds.size.height);
+          (long)ame495b_echo, self.view.bounds.size.width, self.view.bounds.size.height);
 }
 
 - (void)ame339_dismissResolutionPanel {
@@ -1406,6 +1429,14 @@ static UIColor *ame244_snapshotTint(void) {
     setPrefFloat(@"video.resolution", (float)value);
     // Task187 → ★ Task328 会话内即时生效链 + ★ Task338 两段式（呈现面
     // 翻转压到 MC 消费宣告之后）全量保留。
+    // ★Task494（用户复诉"现在分辨率不能即时调节了"）复活说明：Task187 的
+    // "只写偏好、重启后生效"病历前提（MC 窗口信念进程内不可变）已被
+    // Task250/255/261 拆除，ame328 生效链为既有消费面；本轮在 ame328 全屏
+    // 路径补 Task255 真值对账（转置闸拦写 drawable 时"Toast 报已生效而
+    // 画面无变化"的最后一环）。Toast 口径不变：applied = 会话内已应用；
+    // next_launch = 仅兜底（无活动会话 / 信念未建立 / 后台 / Task340 取证
+    // 定案的 LWJGL2 垫片直调形态——该形态 MC 尺寸宣告三通道全断，会话内
+    // 应用必三方分裂，诚实回落重启生效，见 ame340 gate 内注释）。
     if (value != currentValue) {
         BOOL ame328_applied = [self ame328_applyResolutionInSession:(float)value / 100.0];
         [NMToast showMessage:localize(ame328_applied

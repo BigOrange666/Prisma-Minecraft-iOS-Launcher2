@@ -8,6 +8,7 @@
 #import "NMToast.h"    // Task138: 渲染器 dylib 缺失回退的用户提示
 #import "AmeTheme.h"   // ★ 7.0-UI-5c：Fluent 设计令牌（颜色/字体单一事实源）
 #import "UIKit+hook.h"
+#import "ScreenUtils.h"   // ★Task495-B：首启刘海机型识别读 keyWindow.safeAreaInsets
 #import <CoreFoundation/CoreFoundation.h>
 
 static PLPreferences* pref;
@@ -146,6 +147,61 @@ void migrateDefaultControlPref(void) {
         NSLog(@"[Preferences] Task77 migrated default control layout: default.json -> custom.json");
     }
     setPrefObject(@"control.default_ctrl_migrated_custom", @YES);
+}
+
+#pragma mark ★Task495-B 刘海屏安全区首启机型识别
+
+// ★Task495-B：本会话是否实际执行过识别（日志取证面，见 .h 声明）。
+static BOOL g_ame495b_notchFirstRunRanThisSession = NO;
+
+BOOL ame495b_notchFirstRunRanThisSession(void) {
+    return g_ame495b_notchFirstRunRanThisSession;
+}
+
+/// ★Task495-B（用户指令："刘海屏安全区应该是开启就必须有，关闭就必须没有，
+/// 只有第一次启动的时候会识别机型确认开不开启"）：首启机型识别，把
+/// video.notch_safe_area 的出厂初始值定死，之后开关即运行期唯一权威。
+///
+/// 语义重构背景（Task494 旧实现病历）：出厂默认 @YES 恒定生效 + 消费点
+/// ame494_effectiveSafeAreaInsets 对"无刘海机型 raw insets 全零"再判一次
+/// ——无刘海 iPad 上出现日志 "notch safe area applied insets=(0,0,0,0)
+/// (pref=1)"，用户观感"开=没效果=错"。新链路：首启识别机型 → 无刘海机型
+/// 初始 NO（日志 pref=0 与零 insets 自洽）；有刘海机型初始 YES。识别只做
+/// 这一次（哨兵 ame494.notch_initialized），用户此后改开关永不被覆盖。
+///
+/// 刘海/灵动岛判定（方向无关口径）：任一横向 inset（top/left/right）> 30pt
+/// 或 bottom > 30pt。实测域：刘海机型竖屏 top 44-59、横屏 left/right
+/// 44-59、Home 条 bottom 33-34；非刘海 iPhone 状态栏 20 / 无 Home 条
+/// bottom 0；iPad 状态栏 20-24 / Home 条 20——阈值 30 两侧分界干净。
+/// 不复用 ScreenUtils.hasNotch（safeAreaTop > 20 单轴竖屏口径）：本 App
+/// 强制横屏 + Task189 窗口旋转垫片下 safeAreaTop 常为 0（刘海 inset 落在
+/// left/right 或 bottom），竖屏口径会把刘海机型整体误判为无刘海。
+///
+/// 就绪闸：keyWindow insets 全零 = 窗口尚未布局（启动极早期）或极端无窗
+/// ——启动器内状态栏/Home 条恒可见，任意真机就绪后至少有一侧 ≥ 20pt，
+/// 不会永远全零。此时本轮不落哨兵、不猜，等下一次 scene 激活重试。
+void ame495b_notchFirstRunInitIfNeeded(void) {
+    if ([getPrefObject(@"ame494.notch_initialized") boolValue]) return;   // 哨兵已置位：只识别一次
+
+    UIEdgeInsets ame495b_sa = [ScreenUtils safeAreaInsets];
+    if (UIEdgeInsetsEqualToEdgeInsets(ame495b_sa, UIEdgeInsetsZero)) {
+        NSLog(@"[Task495-B] notch first-run init deferred (keyWindow insets all-zero -- window not laid out yet; will retry next activation)");
+        return;
+    }
+
+    CGFloat ame495b_lateralMax = MAX(MAX(ame495b_sa.top, ame495b_sa.left), ame495b_sa.right);
+    BOOL ame495b_hasNotch = (ame495b_lateralMax > 30.0) || (ame495b_sa.bottom > 30.0);
+
+    // 机型识别 → 出厂初始值一次性写定。注意：识别本身不受现有值影响
+    //（存量升级装机的 video.notch_safe_area 会被本次识别覆盖一次——这正是
+    // 用户指认的病灶态 "无刘海 pref=1" 的清空路径；此后哨兵保护不再重跑）。
+    setPrefBool(@"video.notch_safe_area", ame495b_hasNotch);
+    setPrefBool(@"ame494.notch_initialized", YES);
+    g_ame495b_notchFirstRunRanThisSession = YES;
+    NSLog(@"[Task495-B] notch first-run init: device=%@ pad=%d sysInsets=(t=%.1f,l=%.1f,b=%.1f,r=%.1f) -> video.notch_safe_area=%d (marker ame494.notch_initialized=1, one-time)",
+          getDeviceMarketingName(), [ScreenUtils isPad] ? 1 : 0,
+          ame495b_sa.top, ame495b_sa.left, ame495b_sa.bottom, ame495b_sa.right,
+          ame495b_hasNotch ? 1 : 0);
 }
 
 // Task 130：MobileGlues 性能默认值治愈迁移（见 LauncherPreferences.h 的根因注释）。
@@ -584,6 +640,18 @@ static NSArray<NSDictionary *> *rendererCandidates(void) {
 // 分叉都会复刻 Task124 的事故形态（layerClass 按旧渲染器建了普通 CALayer，
 // 实际渲染器却是 MobileGL DirectVulkan，其内部 MoltenVK 在 swapchain 创建时
 // 向普通 CALayer 发送 naturalDrawableSizeMVK -> unrecognized selector 崩溃）。
+// ★Task490 渲染器通道收敛影子协议（PLRendererPluginService 软链判例同款：
+//   本 TU 不直接 import 服务头——类查找 nil 时退役判定整体跳过 = 零链接依赖）
+@protocol Ame490RendererRetireShadow <NSObject>
++ (BOOL)isRetiredRendererPluginId:(NSString *)pluginId;
+@end
+
+// ★Task494（P2-11）：插件 id 命中查询影子协议（零链接依赖，Task490 同款
+//   软链判例——本 TU 不 import 服务头，类查找 nil 时判定整体跳过）
+@protocol Ame494RendererPluginIdShadow <NSObject>
++ (BOOL)isRendererPluginId:(NSString *)key;
+@end
+
 NSString *ame_effective_renderer(void) {
     // Task 142：读前迁移（幂等，进程内哨兵）——把旧版直写的家族键
     // 分层入位（video.renderer/profile → "mg"，家族键 → 后端键）。
@@ -596,6 +664,28 @@ NSString *ame_effective_renderer(void) {
     NSString *renderer = [PLProfiles resolveKeyForCurrentProfile:@"renderer"];
     if (![renderer isKindOfClass:NSString.class] || renderer.length == 0) {
         renderer = @"auto";
+    }
+    // ★Task486（zink 键归一 / 实例键补读）：selectedProfile 无显式 renderer
+    //   时补读 AME_LAUNCH_VID 指向的实例条目键（启动链 setenv 发布，Task481
+    //   AME_VERSION_ROOT 同款新命名空间键；非启动上下文 env 未命中 = 存量
+    //   行为零变化）。显式选择永远优先纪律不变：selectedProfile 显式值 /
+    //   实例键 "auto" / 实例键缺席 三态全不进本块。GameSurfaceView
+    //   layerClass（Task124 同源纪律）/ SurfaceViewController / Task144 等
+    //   消费方同走本函数 = 全消费方与启动决策自动同源。日志仅在实际生效
+    //   时打（fallback 每次启动至多数行 = 装机判读锚点）。
+    const char *ame486_vid = getenv("AME_LAUNCH_VID");
+    if (ame486_vid && ame486_vid[0] && [renderer isEqualToString:@"auto"]) {
+        id ame486_entry = PLProfiles.current.profiles[@(ame486_vid)];
+        NSString *ame486_candidate = nil;
+        if ([ame486_entry isKindOfClass:[NSDictionary class]]
+            && [ame486_entry[@"renderer"] isKindOfClass:NSString.class]) {
+            ame486_candidate = ame486_entry[@"renderer"];
+        }
+        if (ame486_candidate.length > 0 && ![ame486_candidate isEqualToString:@"auto"]) {
+            renderer = ame486_candidate;
+            NSLog(@"[Prisma] Task486: instance-key renderer fallback active (vid=%@, instance renderer=%@ -- version-page choice now visible to the resolve chain)",
+                  @(ame486_vid), ame486_candidate);
+        }
     }
     // (1a) Task 142："mg" 逻辑键 —— 渲染器层不写后端，后端按 mg 设置
     // （mobileglues.renderer_backend，默认 Vulkan 直连）在启动时解析。
@@ -668,6 +758,35 @@ NSString *ame_effective_renderer(void) {
     // （legacy 家族键在此路径原样返回——迁移后不再出现，未迁移安装
     // 保持 Task132-140 行为，与 Task138 dylib 守卫同构。）
     if (![renderer isEqualToString:@"auto"]) {
+        // ★Task490 渲染器通道收敛（用户钦定「内置只有 MobileGL，插件只有
+        //   MobileGlues」）：三代历史 MobileGL 插件包选择键退役——包内容均为
+        //   MobileGL 本体，MobileGL 唯一渠道 = 内置 libMobileGL.dylib（Task479
+        //   回植随包）后，显式选中退役 id 与渲染器列表（rendererChoiceOverrides
+        //   同步过滤）不再呈现 = Task140「显示与实际互扮」病历的同型风险，故
+        //   解析层同刻退役：按 Task138 dylib 缺失守卫同款回落 auto → JavaLauncher
+        //   版本感知候选链 → 内置 MobileGL（同一二进制，行为等价）。一次性提示
+        //   + 日志留档；管理页可见可卸载语义保形（文件零删除）。
+        {
+            id<Ame490RendererRetireShadow> ame490_svc =
+                (id<Ame490RendererRetireShadow>)NSClassFromString(@"PLRendererPluginService");
+            if (ame490_svc &&
+                [ame490_svc respondsToSelector:@selector(isRetiredRendererPluginId:)] &&
+                [ame490_svc isRetiredRendererPluginId:renderer]) {
+                static BOOL ame490_warned = NO;
+                NSLog(@"[Prisma] Task490: renderer '%@' is a retired MobileGL plugin generation "
+                      @"-- MobileGL is built-in only now, falling back to auto (built-in "
+                      @"libMobileGL.dylib, same patched binary)", renderer);
+                if (!ame490_warned) {
+                    ame490_warned = YES;
+                    NSString *ame490_msg = [NSString stringWithFormat:
+                        localize(@"preference.warning.renderer_retired_plugin", nil), renderer];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [NMToast showMessage:ame490_msg];
+                    });
+                }
+                return @"auto";
+            }
+        }
         // Task 138：dylib 缺失守卫。显式选中的渲染器物理文件不在 app
         // Frameworks 时回落 auto（当前唯一现实命中 = Mithril——
         // libmithril.dylib 是需另外下载的预编译产物，而 Task132 按用户
@@ -680,7 +799,27 @@ NSString *ame_effective_renderer(void) {
         // 调用）。layerClass 与 JavaLauncher 均以本函数为单一事实源，
         // 回落后两端一致（Task124 的同源纪律）。
         NSString *ame138_physical = @(ame_physical_renderer_dylib(renderer.UTF8String));
-        if ([ame138_physical hasSuffix:@".dylib"] && !rendererLibraryExists(ame138_physical)) {
+        // ★Task494（P2-11）：插件键先查渲染器插件注册表（现有查询 API
+        //   isRendererPluginId:——命中 = 键是已安装插件 id）。病历：插件 id
+        //   字符集（pl429_validateRendererManifest 白名单 [a-z0-9._-]）允许
+        //   纯小写 `.dylib` 后缀形态 id，此类 id 在下方守卫判定下
+        //   ame138_physical 同样以 `.dylib` 结尾且 Frameworks 必无同名文件
+        //   → 必然回落 auto，插件档位死。命中插件 → 跳过后缀守卫（插件
+        //   完整性由插件扫描自身守卫——pl429_entryAtDir 校验 manifest/ABI/
+        //   dylib 白名单，缺库条目由启动链回 auto）；未命中 → 保持原
+        //   .dylib 后缀守卫逐字不变。
+        BOOL ame494_pluginKeyHit = NO;
+        {
+            id<Ame494RendererPluginIdShadow> ame494_svc =
+                (id<Ame494RendererPluginIdShadow>)NSClassFromString(@"PLRendererPluginService");
+            if (ame494_svc &&
+                [ame494_svc respondsToSelector:@selector(isRendererPluginId:)] &&
+                [ame494_svc isRendererPluginId:renderer]) {
+                ame494_pluginKeyHit = YES;
+            }
+        }
+        if (!ame494_pluginKeyHit &&
+            [ame138_physical hasSuffix:@".dylib"] && !rendererLibraryExists(ame138_physical)) {
             static BOOL ame138_warned = NO;
             NSLog(@"[Prisma] Task138: renderer %@ selected but %@ is missing from the app "
                   @"bundle -- falling back to auto (ANGLE). Install the dylib into Frameworks "
@@ -903,6 +1042,34 @@ NSString *ame_renderer_display_name(NSString *renderer) {
     return renderer;
 }
 
+// ★Task495-B（用户指令：MobileGL 高级设置后端收敛为 DirectVulkan/DirectGLES
+// 两项）：mobileglues.renderer_backend 存储值的共享规范化器（实现契约见
+// LauncherPreferences.h 同名声明块）。返回值域 = {"DirectVulkan",
+// "DirectGLES", nil}；nil = 未设/空串/未知（交还 legacy 解析链）。规范化
+// 发生时落一条 NSLog 供装机日志对账（消费侧同时接受旧名与新名的凭据）。
+NSString* ame495_normalizeRendererBackend(id ame495_raw) {
+    if (![ame495_raw isKindOfClass:NSString.class]) return nil;
+    NSString *ame495_s = [(NSString *)ame495_raw
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (ame495_s.length == 0) return nil;   // 注册默认 @"" 的"键未设"语义保形
+    NSString *ame495_l = ame495_s.lowercaseString;
+    NSString *ame495_canon = nil;
+    if ([ame495_l isEqualToString:@"directvulkan"] ||
+        [ame495_l isEqualToString:@"vulkan"] ||
+        [ame495_l isEqualToString:@"auto"] ||
+        [ame495_l isEqualToString:@"libmobilegl.dylib"]) {
+        ame495_canon = @"DirectVulkan";     // 旧名 auto/vulkan/迁移期物理键 → 新 canonical
+    } else if ([ame495_l isEqualToString:@"directgles"] ||
+               [ame495_l isEqualToString:@"gles"] ||
+               [ame495_l isEqualToString:@"libmobilegl-gles.dylib"]) {
+        ame495_canon = @"DirectGLES";       // 旧名 gles/迁移期物理键 → 新 canonical
+    }
+    if (ame495_canon != nil && ![ame495_canon isEqualToString:ame495_s]) {
+        NSLog(@"[Task495-B] mobileglues.renderer_backend normalized: '%@' -> '%@' (legacy/new-name compat, case-insensitive; stored value untouched)", ame495_s, ame495_canon);
+    }
+    return ame495_canon;
+}
+
 // Task 132（MG 三端合并）：MobileGL 家族三后端的统一浮窗数据源。
 // keys 为逻辑键（与 ame_effective_renderer / egl_bridge / JavaLauncher 的
 // 渲染器值同一命名空间，直接写入 video.renderer 即生效）；names 为用户
@@ -921,6 +1088,16 @@ NSString *ame_renderer_display_name(NSString *renderer) {
 NSString* ame142_effective_backend_key(void) {
     NSArray *ame142_family = getRendererFamilyKeys();
     id ame142_be = getPrefObject(@"mobileglues.renderer_backend");
+    // ★Task495-B（后端收敛）：新 canonical 键（DirectVulkan/DirectGLES）与旧名
+    //   （auto/vulkan/gles/迁移期物理键）统一经 ame495_normalizeRendererBackend
+    //   规范化（大小写不敏感；映射表见该函数）。nil = 未设/空串/未知值——
+    //   交还下方 legacy 解析链（PLPreferences 注册默认 @"" 的"键未设落档位"
+    //   语义保形：存量设备 renderer=auto + mobilegl_backend=2/3 的 GLES/
+    //   Mithril 选择继续生效）；libmithril.dylib 等旧家族键不在规范化映射内，
+    //   走原 containsObject 分支原语义保形。
+    NSString *ame495_canon = ame495_normalizeRendererBackend(ame142_be);
+    if ([ame495_canon isEqualToString:@"DirectGLES"]) return @ RENDERER_NAME_MOBILEGL_GLES;
+    if ([ame495_canon isEqualToString:@"DirectVulkan"]) return @ RENDERER_NAME_MOBILEGL;
     if ([ame142_be isKindOfClass:NSString.class] && [ame142_family containsObject:ame142_be]) {
         return ame142_be;
     }

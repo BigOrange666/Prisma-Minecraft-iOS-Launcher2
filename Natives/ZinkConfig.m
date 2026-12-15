@@ -6,6 +6,17 @@
 #import <sys/utsname.h>
 #import <UIKit/UIKit.h>
 
+// ★Task494（P3-c）：渲染器插件条目影子协议（仅取 dylib 名判 zink 前缀；
+//   与 JavaLauncher Ame429RendererServiceShadow / LauncherPreferences
+//   Ame490 影子协议同款软链判例——NSClassFromString 类查找 nil 时整块
+//   跳过 = 零链接依赖，本 TU 未进构建或服务退役时零崩溃）。
+@protocol Ame494ZinkPluginEntryShadow <NSObject>
+- (nullable NSString *)dylibFile;
+@end
+@protocol Ame494ZinkServiceShadow <NSObject>
++ (nullable id<Ame494ZinkPluginEntryShadow>)entryForRendererKey:(NSString *)key;
+@end
+
 NSString *const ZinkPrefSection = @"zink";
 static AppleGPUGeneration _cachedGPUGeneration = AppleGPUGenerationUnknown;
 
@@ -78,14 +89,21 @@ static AppleGPUGeneration _cachedGPUGeneration = AppleGPUGenerationUnknown;
         @"iPad8,6": @(AppleGPUGenerationA12),
         @"iPad8,7": @(AppleGPUGenerationA12),
         @"iPad8,8": @(AppleGPUGenerationA12),
+        // ★Task493（P2-12）：iPad8,9-12 = iPad Pro 2018/2020 代（A12X/A12Z 家族，
+        // 与 8,1-8,8 同档）——此前缺席落入 M1 兜底，弱机误拿 Ultra 档
+        @"iPad8,9": @(AppleGPUGenerationA12),
+        @"iPad8,10": @(AppleGPUGenerationA12),
+        @"iPad8,11": @(AppleGPUGenerationA12),
+        @"iPad8,12": @(AppleGPUGenerationA12),
         @"iPad11,1": @(AppleGPUGenerationA12),
         @"iPad11,2": @(AppleGPUGenerationA12),
         @"iPad11,3": @(AppleGPUGenerationA12),
         @"iPad11,4": @(AppleGPUGenerationA12),
         @"iPad11,6": @(AppleGPUGenerationA12),
         @"iPad11,7": @(AppleGPUGenerationA12),
-        @"iPad13,1": @(AppleGPUGenerationM1),
-        @"iPad13,2": @(AppleGPUGenerationM1),
+        // ★Task493（P2-12）：iPad13,1/2 = iPad Air 4（A14 Bionic），旧标 M1 错档
+        @"iPad13,1": @(AppleGPUGenerationA14),
+        @"iPad13,2": @(AppleGPUGenerationA14),
         @"iPad13,4": @(AppleGPUGenerationM1),
         @"iPad13,5": @(AppleGPUGenerationM1),
         @"iPad13,6": @(AppleGPUGenerationM1),
@@ -96,14 +114,17 @@ static AppleGPUGeneration _cachedGPUGeneration = AppleGPUGenerationUnknown;
         @"iPad13,11": @(AppleGPUGenerationM1),
         @"iPad13,16": @(AppleGPUGenerationM1),
         @"iPad13,17": @(AppleGPUGenerationM1),
-        @"iPad13,18": @(AppleGPUGenerationM1),
-        @"iPad13,19": @(AppleGPUGenerationM1),
-        @"iPad14,1": @(AppleGPUGenerationA14),
-        @"iPad14,2": @(AppleGPUGenerationA14),
+        // ★Task493（P2-12）：iPad13,18/19 = iPad 9 代（A13 Bionic），旧标 M1 错档
+        @"iPad13,18": @(AppleGPUGenerationA13),
+        @"iPad13,19": @(AppleGPUGenerationA13),
+        // ★Task493（P2-12）：iPad14,1/2 = iPad mini 6（A15 Bionic），旧标 A14 错档
+        @"iPad14,1": @(AppleGPUGenerationA15),
+        @"iPad14,2": @(AppleGPUGenerationA15),
         @"iPad14,3": @(AppleGPUGenerationM2),
         @"iPad14,4": @(AppleGPUGenerationM2),
-        @"iPad14,5": @(AppleGPUGenerationA15),
-        @"iPad14,6": @(AppleGPUGenerationA15),
+        // ★Task493（P2-12）：iPad14,5/6 = iPad Pro 12.9 英寸 6 代（M2），旧标 A15 错档
+        @"iPad14,5": @(AppleGPUGenerationM2),
+        @"iPad14,6": @(AppleGPUGenerationM2),
     };
 
     NSNumber *genNum = deviceMap[machine];
@@ -112,7 +133,12 @@ static AppleGPUGeneration _cachedGPUGeneration = AppleGPUGenerationUnknown;
     } else {
         NSString *model = UIDevice.currentDevice.model;
         if ([model containsString:@"iPad"]) {
-            if ([machine containsString:@"iPad8"] || [machine containsString:@"iPad13"]) {
+            // ★Task493（P2-12）：未登记机型兜底修正——iPad8 前缀是 A12X/Z 家族，
+            // 旧兜底 M1 让弱机误拿 Ultra 档；iPad13 未登记项维持 M1 兜底
+            //（13,4-13,11 与 13,16-17 主体为 M1，登记项已前置精确判定）。
+            if ([machine containsString:@"iPad8"]) {
+                _cachedGPUGeneration = AppleGPUGenerationA12;
+            } else if ([machine containsString:@"iPad13"]) {
                 _cachedGPUGeneration = AppleGPUGenerationM1;
             } else if ([machine containsString:@"iPad14"]) {
                 if ([[machine substringFromIndex:7] intValue] >= 3) {
@@ -245,8 +271,34 @@ static AppleGPUGeneration _cachedGPUGeneration = AppleGPUGenerationUnknown;
 }
 
 + (BOOL)isZinkRenderSelected {
-    NSString *renderer = [PLProfiles resolveKeyForCurrentProfile:@"renderer"];
-    return [renderer hasPrefix:@"libOSMesa"];
+    // ★Task494（P3-c）：死代码复活。原实现读 profile 裸键
+    //   （[PLProfiles resolveKeyForCurrentProfile:@"renderer"]）判 libOSMesa
+    //   前缀——渲染器层存的是逻辑键（zink/mg/auto/插件 id），裸键恒不带
+    //   libOSMesa 前缀 = 恒 NO 死代码。改读真实生效渲染器
+    //   ame_effective_renderer()（LauncherPreferences.h 可见符号，本文件已
+    //   import；与 JavaLauncher AMETHYST_RENDERER 解析同源单一事实源）：
+    //   ① 键本身带 libOSMesa 前缀（直写 dylib 名形态）；
+    //   ② 插件键（如 zink26）：经注册表条目判其 dylib 命名
+    //      （zink26 → libOSMesa26.dylib，同前缀判据）。
+    //   全仓消费面核查：isZinkRenderSelected 仅 ZinkConfig.h 声明 + 本实现
+    //   （2026-12 检索零调用方）——按修好版保留（头文件契约在位，防后续
+    //   消费方踩回死语义）。
+    NSString *renderer = ame_effective_renderer();
+    if (![renderer isKindOfClass:NSString.class] || renderer.length == 0) return NO;
+    if ([renderer hasPrefix:@"libOSMesa"]) return YES;
+    id<Ame494ZinkServiceShadow> ame494_svc =
+        (id<Ame494ZinkServiceShadow>)NSClassFromString(@"PLRendererPluginService");
+    if (ame494_svc &&
+        [ame494_svc respondsToSelector:@selector(entryForRendererKey:)]) {
+        id<Ame494ZinkPluginEntryShadow> ame494_entry =
+            [ame494_svc entryForRendererKey:renderer];
+        NSString *ame494_dylib = ame494_entry.dylibFile;
+        if ([ame494_dylib isKindOfClass:NSString.class] &&
+            [ame494_dylib hasPrefix:@"libOSMesa"]) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 #pragma mark - Environment Setup

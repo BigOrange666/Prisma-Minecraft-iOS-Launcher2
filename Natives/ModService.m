@@ -55,6 +55,18 @@
 - (nullable NSString *)resolveAbsoluteGameDirForProfile:(NSString *)profileName {
     // ★Task473: 全部 mods 落点经 ZL2GamePath 单入口（版本级隔离开 → versions/<vid>/；
     //   否则实例自定义路径 / 主游戏根）——与启动 chdir 同源。
+    // ★Task495-C（mods 目录归属同源校验，注释锚）：审计结论 = 同源，无收敛项——
+    //   ① 本方法与 ensureModsFolderForProfile 的 mods 落点均经
+    //     [ZL2GamePath gameDirForProfile:]（内含 Task494 ame494_healLegacyGameDirPath
+    //     死容器重托管收敛），JavaLauncher 启动 gameDir（JavaLauncher.m:4322 附近
+    //     [ZL2GamePath gameDirForProfile:nil]）同一入口；env 回退分支读
+    //     POJAV_GAME_DIR，其值由 main.m init_setupMultiDir 收口为当前容器单根
+    //     （POJAV_HOME/minecraft），与 gameHome 同值。② ModDependencyResolver.* 仅
+    //     CurseForge/Modrinth 元数据解析，无 mods 路径写入面；整合包链
+    //     ModpackImportService/ModpackExportService 的 modsDir 亦由同一 gameDir
+    //     绝对值派生。∴ FML 扫描的 gameDir/mods 与「模组管理 UI」写入路径恒同根，
+    //     Task495-C 旧容器数据搬迁（main.m ame495_*，搬入当前单根 mods/）后无需
+    //     额外重指。
     return [ZL2GamePath gameDirForProfile:profileName];
 }
 
@@ -421,9 +433,16 @@ static BOOL ame329_moveEntry(NSFileManager *fm, NSString *src, NSString *dstDir,
         if ([fm fileExistsAtPath:modsPath isDirectory:&isDir] && isDir) {
             return modsPath;
         }
+        // ★Task506（mclo.gs/1KFH8ep 判例「所有模组都串了」根修）：隔离影子根
+        //   的 mods 尚未播种/悬空时【不】回退共享根 POJAV_GAME_DIR/mods——
+        //   该共享根积了 Task495-C 迁移 + 旧实例搁浅的全部 jar，回退等于把
+        //   所有实例的模组泄进每个隔离实例的列表；隔离实例缺失 = 空（真实态）。
+        if ([ZL2GamePath ame499_isShadowPath:resolvedGameDir]) {
+            return nil;
+        }
     }
 
-    // 回退到 POJAV_GAME_DIR/mods
+    // 回退到 POJAV_GAME_DIR/mods（仅非隔离形态；Task506 隔离影子已在上方收口）
     const char *gameDirC = getenv("POJAV_GAME_DIR");
     if (gameDirC) {
         NSString *gameDir = [NSString stringWithUTF8String:gameDirC];
@@ -598,7 +617,21 @@ static NSArray<NSString *> *ame474_payloadItems(void) {
     void (^ame371_push)(NSString *) = ^(NSString *dir) {
         if (dir.length == 0) return;
         NSString *std = [dir stringByStandardizingPath];
-        if (![ame371_roots containsObject:std]) [ame371_roots addObject:std];
+        // ★Task512 纵深防线：modrinth 导入临时目录（modrinth_<UUID> 形态）绝不入
+        //   扫描根——路由侧 ame512_isImportStagingPath 已收口（ZL2GamePath 单
+        //   入口），此处兜存量 profile 字段直漏形态；Task474 提升后 staging/mods
+        //   空壳 = 「模组不见了」病历第一根（Dec 13 f205407 latestlog.old 77-79）。
+        for (NSString *ame512_c in std.pathComponents) {
+            if ([ame512_c hasPrefix:@"modrinth_"]) {
+                NSLog(@"[Task512] scan root skipped (modrinth staging dir): %@", std);
+                return;
+            }
+        }
+        // ★Task506：去重键用解析真实路径（影子根 mods 是指向 versions/<vid>/mods
+        //   的符号链接——不解析则同一物理目录以两个字符串身份被扫两遍）
+        NSString *ame506_real = [std stringByResolvingSymlinksInPath];
+        if ([ame371_roots containsObject:ame506_real]) return;
+        [ame371_roots addObject:ame506_real];
     };
 
     // ① 主根：Task219 隔离优先解析（可能尚不存在——联合扫描里跳过不存在的根，
@@ -626,7 +659,17 @@ static NSArray<NSString *> *ame474_payloadItems(void) {
         }
     }
 
-    if (ame371_vid.length > 0) {
+    // ★Task506（mclo.gs/1KFH8ep 判例「所有模组都串了」根修）：隔离影子已作主根时，
+    //   ③⑤ 全局/版本轴补充根整段豁免——③ 的 ame353 版本根与影子 mods 本就是同一
+    //   物理目录（去重已挡），⑤ 的全局根是 Task495-C 迁移 + 旧实例搁浅 jar 的
+    //   汇集地，隔离实例联合扫描吃进去 = 全实例模组串页。非隔离形态行为零漂移。
+    //   判定面 = 主根 OR 解析后 gameDir 任一为影子形态（覆盖 mods 尚未播种时
+    //   primary=nil 的空窗，防 ③⑤ 在空窗期把全局根泄进列表）。
+    BOOL ame371_isolated =
+        [ZL2GamePath ame499_isShadowPath:ame371_primary] ||
+        [ZL2GamePath ame499_isShadowPath:[self resolveAbsoluteGameDirForProfile:profileName]];
+
+    if (ame371_vid.length > 0 && !ame371_isolated) {
         NSFileManager *ame371_fm = [NSFileManager defaultManager];
         BOOL (^ame371_dirExists)(NSString *) = ^BOOL(NSString *p) {
             BOOL isDir = NO;

@@ -26,6 +26,44 @@
 #   Task480 轮 = 66 门（+task480 Java 层第五雷几何候选门 + selftest 反向门——
 #     f9c9205 装机 yslnZnW 判例：ame287 alias 形态下 JVM 内 Tools.getVersionInfo
 #     经典拼串 alias/versions/<vid>/<vid>.json 双层嵌套必缺 → exit(1)）
+#   Task485 轮 = 71 门（+task485 glslang 崩溃守卫门 + selftest 反向门——
+#     hs_err_pid15831/15874 两实例三连必现判例：libMobileGL GIT@8df5508
+#     GlslangToSpv+0x1e640 空指针（asio 编译线程/DirectVulkan/首批着色器），
+#     ladder stage1 async OFF → stage2 DirectGLES 降档 → stage3 穷尽劝换 Metal）
+#   Task486 轮 = 73 门（+task486 zink 键归一门 + smoke harness 两修复门 +
+#     selftest 反向门——12-02 第四连定谳：stage2 DirectGLES 假设被证伪，
+#     Espryt 设备创建翻译仍过 GlslangToSpv；fp 无显式 renderer 补读实例键
+#     AME_LAUNCH_VID 让版本页 zink 选择生效 = 结构性离开 libMobileGL/glslang；
+#     ui_fluent_smoke.sh BSD grep 255 上限取证面恒空 + 3×1s 存活哨兵冷启假阴性）
+#   Task487 轮 = 75 门（+task487 convertSwizzle 空判补丁产物面门 + 守卫代际
+#     归属门 + selftest 反向门——装机五连定谳：崩点 +0x52c8c0 =
+#     convertSwizzle 内部对 null TIntermAggregate 的 getSequence() 虚调用；
+#     修复 = 0x52c8bc 四字节 cbz 空判补丁（vendored + 1.0.1 插件包同落，
+#     sha fd907f65…→28490080…），守卫 eval/commit 收 activeDylibSha +
+#     marker dylibSha 归属 + generation reset（旧代证据对新代不再起梯，
+#     MobileGlues DirectVulkan 全功能档不再被旧代 stage 残留压档））
+#   Task488 轮 = 77 门（+task488 名称纠错门 + selftest 反向门——用户钦定
+#     MobileGL ≠ MobileGlues 两渲染器：历史 MobileGlues-cpp 5.1.0 ≠ 现
+#     vendored MobileGL@8df5508；显示名面 56 文件 1256 处纠回 MobileGL
+#     （54 表值面 + 依赖表 + 崩溃建议），插件包改名换代 mobileglues-dev
+#     1.0.1 → mobilegl-dev 1.0.2（渲染器本体不内置，需要走渲染器仓库在线
+#     下载 = Task475 架构延续；确定性构建双仓同指纹判例），内部键
+#     （driverType/mobileglues.* 偏好键/i18n 键名）零动 = 行为零变化）
+#   Task489 轮 = 79 门（+task489 渲染器双包换代门 + selftest 反向门——用户
+#     钦定「打包 mobileglues」+ 版本体系：真 MobileGlues 上架 mobileglues
+#     2.0.22（Task483 CI 锚代，26.3 适配代 2.0.18 血统延续，REVISION 8 起
+#     自带 swizzle 空判）；mobilegl 换代 dev261205（版本体系 dev26xxxx 每次
+#     重打随日期，dylib 本体字节零动 = Task487 补丁代））
+#   Task490 轮 = 81 门（+task490 通道收敛门 + selftest 反向门——用户钦定
+#   Task493 轮 = 85 门（task484 门换代 task493：重制版报告收敛轮 D 线十三门新锚 + B11 ame493 两键全表面 + D12 包名 prisma2 全形；+task492 幽灵门补登记两行）
+#   Task494 轮 = 87 门（+task494 容器重托管同源/PDF 余项清偿/安全区·分辨率·泡泡糖/CI 电池入 CI 门 + selftest 反向门；task484 A4 换锚 4 参 fold 保形补齐）
+#   Task495 轮 = 95 门（+task495a/b/c/d 四线四自检 + selftest 反向门——渲染器 dlopen 根治/后端两档/安全区严格权威/分辨率真值/滚动收口/旧容器数据物理迁移/网页文档/PPT 泡泡糖刘海）
+#   Task496 轮 = 101 门（+task496a/b/c 三线三自检 + selftest 反向门——MobileGL dev261101 升级/隔离开关持久化/界面滚动二轮收口）
+#   Task500 轮 = 105 门（+task500 irisbridge 六门/B UI 四门/C 代际四门 + selftest 反向门——Iris GpuTexture glId 桥 + 全局越界自愈网 + 两页滚动结构手术；MobileGL 本体零动轮）
+#   Task501 轮 = 107 门（+task501 ASM 升级八门/B 网口径升级六门/C 代际四门 + selftest 反向门——内嵌 ASM 9.7→9.11.1（Java 25 major 69 实锤修复）+ 自愈网逐块自滚判定 + 遮挡探针；MobileGL 本体零动轮）
+#     「内置只有 MobileGL，插件只有 MobileGlues」：双仓收敛 mobileglues 单
+#     条目 + mobilegl 包双仓退役 + 三代历史包 id 退役集（列表过滤 + 解析链
+#     回落 auto 同一二进制）+ 管理面保形 + dev26xxxx 版本体系留档）
 # 用法: bash scripts/task432_gate_battery.sh
 cd "$(dirname "$0")/.." || exit 1
 
@@ -191,7 +229,198 @@ run_py task482_self scripts/task482_selfcheck.py --selftest
 #   + 命中 instances 的代码第二轮全量删除（ame329/330/474rescue/349/371④/
 #   AiInstanceCreator/list_instances 面）+ Task473 隔离切换与 Task287 别名
 #   机制退役（FML 12 game locator versions 根硬要求，x9rnO7v 定谳 exit(1)）
-run_py task484     scripts/task484_selfcheck.py
+run_py task493     scripts/task493_selfcheck.py
+
+# ★Task485 MobileGL glslang 崩溃守卫（两实例三连必现 GlslangToSpv 空指针；
+#   ladder stage1 async OFF → stage2 DirectGLES 降档 → stage3 穷尽劝换 Metal；
+#   marker .ame485_glslang_guard.plist 持久化，用户显式偏好恒胜出）
+run_py task485     scripts/task485_selfcheck.py
+run_py task485_self scripts/task485_selfcheck.py --selftest
+
+# ★Task486 zink 键归一（fp 无显式 renderer 时补读实例键 AME_LAUNCH_VID，
+#   版本页 zink 选择对解析链生效 = 结构性离开 libMobileGL/glslang；12-02
+#   第四连 stage2 证伪定谳）+ smoke harness 两修复（BSD grep 255 上限 +
+#   30s 等进程存活哨兵）
+run_py task486     scripts/task486_selfcheck.py
+run_py task486_self scripts/task486_selfcheck.py --selftest
+
+# ★Task487 glslang convertSwizzle 空对象二进制补丁（装机五连定谳 +0x52c8c0；
+#   vendored + 1.0.1 插件包同落四字节 cbz 空判，用户钦定「我就是要 MobileGlues」
+#   = 修 dylib 本体；守卫代际归属 generation reset 解旧代 stage 残留压档）
+run_py task487     scripts/task487_selfcheck.py
+run_py task487_self scripts/task487_selfcheck.py --selftest
+
+# ★Task488 名称纠错（用户钦定 MobileGL ≠ MobileGlues 两渲染器）：显示名面
+#   56 文件 1256 处纠回 MobileGL + 插件包改名换代（渲染器本体不内置，需要走
+#   渲染器仓库在线下载；内部键零动 = 行为零变化）
+run_py task488     scripts/task488_selfcheck.py
+run_py task488_self scripts/task488_selfcheck.py --selftest
+
+# ★Task489 渲染器双包换代（用户钦定「打包 mobileglues」+ 版本体系 mobilegl=
+#   dev26xxxx 每次重打随日期 / mobileglues=2.0.x）：真 MobileGlues 上架
+#   mobileglues 2.0.22（Task483 CI 锚代 8e782710…）+ mobilegl 换代
+#   dev261205（dylib 本体字节零动 = Task487 补丁代 28490080…）
+run_py task489     scripts/task489_selfcheck.py
+run_py task489_self scripts/task489_selfcheck.py --selftest
+
+# ★Task490 渲染器通道收敛（用户钦定「内置只有 MobileGL，插件只有 MobileGlues」）：
+#   双仓 renderers 收敛 [mobileglues] 单条目 + mobilegl 插件包双仓退役；
+#   三代历史 MobileGL 包 id 进退役集（列表过滤 + 解析链回落 auto = 同一二进制）；
+#   管理页可见可卸载保形；MobileGL 内置唯一渠道（Task487 补丁代指纹执法移住
+#   vendored 本体）；dev26xxxx 版本体系留档未来 MobileGL 包
+run_py task490     scripts/task490_selfcheck.py
+run_py task490_self scripts/task490_selfcheck.py --selftest
+
+# ★Task491 主页版本卡闪退根修 + 幽灵实例四路根修（装机 0x1034fbe70 unrecognized
+#   selector 实锚：Task400 退役 versionCardTapped 残留 addTarget 注册 = 点版本卡
+#   必崩；IMG_0840/0841 主页幽灵档 = Task302 下载前预登记残骸 + addons 无条件
+#   预登记 + 畸形整合包空 versionId）：注册摘除 + self-target selector 全量对账
+#   门 + MRDT/addons 终态清理 + 整合包守卫 + PLProfiles 注册表卫生自愈
+run_py task491     scripts/task491_selfcheck.py
+run_py task491_self scripts/task491_selfcheck.py --selftest
+
+# ★Task493 幽灵门清偿（Task439 判例「门在库不在电池 = 静默漂移」）：task492_selfcheck
+#   上轮门体在库未登记，本轮补入（zink26 上架双条目面 + D1 代际负锚 Task491）
+run_py task492     scripts/task492_selfcheck.py
+run_py task492_self scripts/task492_selfcheck.py --selftest
+
+# ★Task494 PDF 余项清偿 + 线上四连修复（死容器 gameDir 重托管同源 mclo.gs/IgDIMHE
+#   hs_err 实锚 / zink26 SIGBUS 定谳 / P1-4/P2-3/4/5/7/10 + P2-11/13 + P3-a~e /
+#   刘海屏安全区 + 分辨率即时调节 + 泡泡糖预设 / i18n 全表 / ResourceList 退役 /
+#   CI gates job + 语法腿白名单 + PPT 泡泡糖页）
+run_py task494     scripts/task494_selfcheck.py
+run_py task494_self scripts/task494_selfcheck.py --selftest
+
+# ★Task495 渲染器插件 dlopen 根治 + 后端两档收敛 + 安全区开关严格权威 +
+#   分辨率真值回显 + 界面可滚动审计收口 + 旧容器实例数据物理迁移 +
+#   网页文档扩充 + PPT 泡泡糖换装与刘海安全区视觉（四线四自检 + selftest 反向门）
+run_py task495a     scripts/task495a_selfcheck.py
+run_py task495a_self scripts/task495a_selfcheck.py --selftest
+run_py task495b     scripts/task495b_selfcheck.py
+run_py task495b_self scripts/task495b_selfcheck.py --selftest
+run_py task495c     scripts/task495c_selfcheck.py
+run_py task495c_self scripts/task495c_selfcheck.py --selftest
+run_py task495d     scripts/task495d_selfcheck.py
+run_py task495d_self scripts/task495d_selfcheck.py --selftest
+
+# ★Task496 内置 MobileGL 升级 dev261101（Witch 45ed759 blob + Task487 守卫
+#   新布局重放 0x536AC4）/ 版本隔离开关持久化根修（internal.versionIsolation
+#   真键路径 + 默认 YES）/ 界面自适应可滚动第二轮收口（8 页 + 键盘避让三处）
+run_py task496a     scripts/task496a_selfcheck.py
+run_py task496a_self scripts/task496a_selfcheck.py --selftest
+run_py task496b     scripts/task496b_selfcheck.py
+run_py task496b_self scripts/task496b_selfcheck.py --selftest
+run_py task496c     scripts/task496c_selfcheck.py
+run_py task496c_self scripts/task496c_selfcheck.py --selftest
+
+# ★Task498 MobileGL 渠道对调（内置 ← 12 月最新 dev261207 = Task497 CI 源码构建
+#   转正；11 月版 dev261101 原字节 → 双仓插件包 mobilegl2611 回滚通道；
+#   mobilegl2612 条目退役摘除防复活；电池 101→103）
+run_py task498     scripts/task498_selfcheck.py
+run_py task498_self scripts/task498_selfcheck.py --selftest
+
+# ★Task500 Iris/renderpearl GpuTexture glId 桥 agent（PW2Cduc 病历：Iris mixin
+#   调用 iris$getGlId 缺席 → Initializing game NoSuchMethodError）+ UI 全局
+#   越界自愈网（用户钦定「全局只要有 UI 超出边界都可以上下滑动」）+ 两页结构
+#   手术（IMG_0856 下载详情页矮窗不可达）；MobileGL 本体零动轮；电池 103→105
+run_py task500     scripts/task500_selfcheck.py
+run_py task500_self scripts/task500_selfcheck.py --selftest
+
+# ★Task501 双 agent 内嵌 ASM 9.7→9.11.1（Seg1BMv 病历：9.7 不识 Java 25
+#   major 69 → transform 当场拒 → 桥未注入 NoSuchMethodError 回归；ASM 9.8
+#   起支持 V25，取 9.11.1 至 Java 28）+ 自愈网 Task501-B 口径升级（逐越界
+#   块自滚判定 + 遮挡探针 log-only + 页面族 ZL2/PL）；MobileGL 本体零动轮；电池 105→107
+run_py task501     scripts/task501_selfcheck.py
+run_py task501_self scripts/task501_selfcheck.py --selftest
+
+# ★Task502 版本详情页头卡自高 hug@996（IMG_0854/Zp77dRj 病历：头卡自高悬空
+#   被引擎整屏拉满、左轨被压灭，Task499-C 只修宽度未修高度；整页不出界 =
+#   越界/遮挡双口径零感知）+ 自愈网饿死探针 log-only（胖块不出界+兄弟被挤
+#   死形态取证）；MobileGL 本体零动轮；电池 107→109
+run_py task502     scripts/task502_selfcheck.py
+run_py task502_self scripts/task502_selfcheck.py --selftest
+
+# ★Task503 匿名信息收集系统（IndieFeedback 通道；默认开 + 欢迎页/设置页双关闭
+#   入口）+ i18n 终检 + 1.0 正式版发布链；电池 109→111
+# ★Task504：网站正式版文案（公测退役）+ 双仓 README（一代停止维护/二代 1.0）+
+#   一代公告双语置顶 + 遥测后端接通（Worker+D1+ift_ 换发）；电池 111→113
+run_py task503     scripts/task503_selfcheck.py
+run_py task503_self scripts/task503_selfcheck.py --selftest
+run_py task504     scripts/task504_selfcheck.py
+run_py task504_self scripts/task504_selfcheck.py --selftest
+run_py task505     scripts/task505_selfcheck.py
+run_py task505_self scripts/task505_selfcheck.py --selftest
+
+# ★Task506 zink26 SPV 崩溃双根修（MC 26.4 renderpearl PipelineValidator
+#   spvSoftwareVersionString NPE → SPIRV-Tools C API 55 符号内嵌 libshaderc_impl
+#   + JavaLauncher 钉 org.lwjgl.shaderc.spirv_tools.libname）+ Task499 播种出主
+#   线程（模组页 ~1min 冻结根修：串行种子队列 + per-vid 去重 + 空目录合并补种）
+#   + 模组扫描隔离收口（串页根修：影子根禁共享根回退 + ③⑤ 豁免 + 解析路径
+#   去重）；MobileGL 本体零动轮；电池 115→117
+run_py task506     scripts/task506_selfcheck.py
+run_py task506_self scripts/task506_selfcheck.py --selftest
+#   Task507 轮 = 119 门（+task507 四线门 + selftest 反向门——zO7aZjW 判例：
+#     spvValidate NULL 诊断指针误杀（AME_SPV_ERROR_INVALID_DIAGNOSTIC(13) =
+#     'Unknown(13)'）→ pDiagnostic 可选化；版本隔离失效（用户清空复活）→
+#     播种台账 .ame499_seeded；zink26 dlopen 挂死 → preflight 35s 看门狗
+#     回落 Task495-A 内置 osm 链；崩溃分析双通道收集（ame273_popup/plcrashview
+#     → worker analysis 信封 + 后台可视化 + 契约）；MobileGL 本体零动轮）
+run_py task507     scripts/task507_selfcheck.py
+run_py task507_self scripts/task507_selfcheck.py --selftest
+
+# ★Task508 zink26「35s 后永远未响应」家族根治（Dec 12 latestlog e285e63 判例：
+#   Task507 看门狗超时后回落链撞孤儿 probe 线程持有的 dyld runtime lock——
+#   Mesa 静态初始化器不返回 = 锁永持 = 本会话一切后续 dlopen 连环冻死。
+#   修法：verdict 缓存（hang/inflight-stale 零 dlopen 跳探）+ dyld 毒锁探测
+#   （5s 探 libz.1；毒锁 = 判决落账 + 干净 exit(0)，绝不带毒会话发射）+
+#   完成侧判决落账（fast-fail 清账可重试 + 迟到完成补记）+ step②③④ 耗时锚）；
+#   MobileGL 本体零动轮；电池 119→121
+run_py task508     scripts/task508_selfcheck.py
+run_py task508_self scripts/task508_selfcheck.py --selftest
+
+# ★Task509 匿名崩溃数据修复闭环（Dec 12 后台全量扫描判例：1336 crash 行
+#   environment 100% null = 客户端四路 crash 载荷漏挂，worker 透传早已就绪；
+#   hs_err.signal 225/225 (unknown) = CrashAnalyzer 信号键 @"n" 旧读
+#   @"signal" 恒落兜底。修法：hs_err/fatal_trace/postCrashAnalysis 三路
+#   补挂 environment + signal 读 n 键回退链保形；MobileGL 本体零动轮；
+#   电池 121→123）
+run_py task509     scripts/task509_selfcheck.py
+run_py task509_self scripts/task509_selfcheck.py --selftest
+
+# ★Task510 zink26 挂死分型定界 + 版本隔离收窄 + 模组页风暴根修（Dec 12 双日志
+#   + IMG_0870 + 7 条 mclo.gs 合并分诊判例：step② 解析挂死 vs dlopen 挂死
+#   无法分型 → 8s 有界化 + ame510_pfHangKind 分型落账 + 主探针 LAZY 先行；
+#   跨版本播种把主根 mods 克隆进每个新隔离版本 = 「版本隔离依旧」行为根因
+#   → mods/shaderpacks 版本局部化收窄；模组页 99 jar × 4 回调全量 rebuildCards
+#   ≈400 次主线程重排 = 1min 冻结另一半真身 → 150ms 尾随合并 + 重复 modId
+#   (duplicate) 尾标 + 双源反查豁免；CurseForge keyless 告警 ~250 行洪泛 →
+#   每会话一行；MobileGL 本体零动轮；电池 123→125）
+run_py task510     scripts/task510_selfcheck.py
+run_py task510_self scripts/task510_selfcheck.py --selftest
+
+# ★Task511 zink26 判决分型衰减 + 预检可见性 + 版本感知播种（Dec 12 用户复诉
+#   「zink26 加载失败 + 模组不见」装机 2fd042f 双日志判例：parse-hang 判决误入
+#   7 天禁用面 → parsehang 10min 衰减重试（hang 7d 保形）+ toast 携带预检原因
+#   + ame511_preflight 判决出站遥测（blamedRenderer 全空可见性缺口根修）；
+#   Task510 收窄把同 MC 版本合法 jar 一并带走 = 新隔离实例天生空 mods →
+#   播种粒度 vid 细化到 MC 版本（源池 jar 声明依赖求值，同 modId 去重，
+#   mods_v2 台账换代一次性迁移治愈）；MobileGL 本体零动轮；电池 125→127）
+run_py task511     scripts/task511_selfcheck.py
+run_py task511_self scripts/task511_selfcheck.py --selftest
+
+# ★Task512 zink26 判决代际绑定 + 播种依赖闭包 + staging 旁路（Dec 13 装机
+#   f205407 双日志判例：NOW 时代 hang 判决在 LAZY 时代继续生效 = 两轮复诉
+#   探针从未重跑（cache HIT probe SKIPPED 实锤，同代 mobileglues LAZY 探针
+#   mode=0x9 一次成功）→ 判决 key 携代际后缀 pf3 + hang 衰减 7d→30min；
+#   Task511 播种无依赖闭包 = zoomify 播进而 kotlin 适配器缺席 = GUI 崩溃
+#   家族（Failed to setup mod Zoomify 实锤）→ 池 jar 清单四元组 + 依赖闭包
+#   不动点选种（提供者拉入/不可满足剔除）+ mods_v3 台账换代一次性迁移
+#   （补缺席提供者 + 不可满足池名克隆置 .disabled）；profile gameDir 停留
+#   modrinth_<UUID> 导入临时目录直通 = 扫描/ensure/下载落点全带偏（「模组
+#   不见了」第一根）→ gameDirForProfile staging 旁路 + 扫描根纵深防线；
+#   MobileGL 本体零动轮；电池 127→129）
+run_py task512     scripts/task512_selfcheck.py
+run_py task512_self scripts/task512_selfcheck.py --selftest
 
 echo
 echo "════════ 电池总裁决 ════════"

@@ -2316,6 +2316,8 @@ static NSInteger ame283_lastLandscapeDev = 0;
     NSLog(@"[SurfaceVC] Task328: belief chain recomputed from touchView (belief %dx%d -> %dx%d, res %.2f, view %.0fx%.0f, input scale %.2f)",
           ame328_oldW, ame328_oldH, (int)windowWidth, (int)windowHeight,
           (double)ame328_res, ame328_lw, ame328_lh, (double)ame267_adaptiveScaleX);
+    // ★Task495-B：自由窗路径信念链重算完成 → 真值广播（HUD/回显即时跟随）
+    [self ame495b_broadcastResolutionTruthIfNeeded];
     return YES;
 }
 
@@ -2323,6 +2325,14 @@ static NSInteger ame283_lastLandscapeDev = 0;
 ///   那把游戏分辨率调节恢复一下"——Task187 的"只写偏好、重启后生效"退役）。
 ///   Task187 当时不动几何的根因 = "MC 窗口信念在本进程内不可变"（立即重算
 ///   会让 EGL 表面缩放而 MC 仍按旧信念渲染，触点整体偏移，装机实测病灶）；
+///   ★Task494（用户复诉"现在分辨率不能即时调节了"）复活说明：Task187 的
+///   不可变前提已被 Task250（强制宣告通道）/ Task255（真值对账）/ Task261
+///   （自适应几何重算）逐条拆除，本方法即其消费面；本轮补齐最后一环——
+///   全屏即时路径此前只做 updateSavedResolution + 强制宣告、缺 Task255
+///   真值对账，Task53 转置闸拦写 drawableSize 或 ANGLE 自然化漂移时
+///   "信念已换、呈现面未换" = Toast 报已生效而画面无变化（用户感知
+///   "不能即时调节"的存活面），本轮在 updateSavedResolution 之后、
+///   强制宣告之前同帧对账（ame261 链同序），失配当场以真值反解收敛。
 ///   Task327 沉降自适应重宣告已把信念变成可变（强制宣告 + 触点比例/热栏/
 ///   光标三条换算链同源重算），本方法把该能力接到游戏内分辨率调节上。
 ///   调用前提 = 调用方已把 profile resolution 键与全局 video.resolution 落盘。
@@ -2393,11 +2403,24 @@ static NSInteger ame283_lastLandscapeDev = 0;
     // 全屏：全链重算（Task159 profile 键 → resolutionScale → surface/drawable/
     // 窗口信念 + 内建宣告），再走强制通道兜底
     [self updateSavedResolution];
+    // ★Task494（"分辨率不能即时调节"复活轮）：真值对账补环——ame261 链
+    //   同序（updateSavedResolution → ame255 → 强制宣告）。Task53 转置闸
+    //   （ame_gl_surface_transposed）拦写 drawableSize 或 ANGLE 随层自然化
+    //   漂移时，信念已换而呈现面未换 = 全屏路径上唯一"Toast 报已生效、
+    //   画面无变化"的存活面；ame255 失配 >2px 时以 drawable 真值反解
+    //   screenScale 并全链重算，随后同一行强制宣告推的就是收敛后的信念。
+    //   触点护栏：screenScale × resolutionScale 的触点换算随 updateSaved
+    //   Resolution 同帧落定（resolutionScale 先写、sendTouchPoint 现读
+    //   全局），本对账若反解 screenScale 亦在宣告前同帧完成，次序由
+    //   ame261 链保证，不产生跨帧错位。
+    [self ame255_autoCorrectGeometryFromGroundTruthAtSite:@"ame328-in-session-res"];
     if (windowWidth > 0 && windowHeight > 0) {
         CallbackBridge_nativeSendScreenSizeForced(windowWidth, windowHeight);
     }
     ame248_geoResyncPending = YES;
-    NSLog(@"[SurfaceVC] Task328: in-session resolution apply (fullscreen path, belief now %dx%d, res %.2f)",
+    // ★Task495-B：全屏路径会话内应用完成 → 真值广播（HUD/回显即时 120%/100%）
+    [self ame495b_broadcastResolutionTruthIfNeeded];
+    NSLog(@"[SurfaceVC] Task328/494: in-session resolution apply (fullscreen path, belief now %dx%d, res %.2f, truth-reconciled)",
           (int)windowWidth, (int)windowHeight, (double)resolutionScale);
     return YES;
 }
@@ -2417,10 +2440,75 @@ static NSInteger ame283_lastLandscapeDev = 0;
     NSLog(@"[SurfaceVC] Task338: commit pending resolution geometry "
           @"(MC consumed resize; belief %dx%d)", windowWidth, windowHeight);
     [self updateSavedResolution];
+    // ★Task494：与 ame328 全屏即时路径同款真值对账补环（转置闸拦写 /
+    //   ANGLE 自然化漂移时以 drawable 真值收敛），宣告推收敛后信念。
+    [self ame255_autoCorrectGeometryFromGroundTruthAtSite:@"ame338-res-commit"];
     if (windowWidth > 0 && windowHeight > 0) {
         CallbackBridge_nativeSendScreenSizeForced(windowWidth, windowHeight);
     }
     ame248_geoResyncPending = YES;
+    // ★Task495-B：几何提交完成 → 真值广播（HUD RES 段/设置页滑条回显即时跟随）
+    [self ame495b_broadcastResolutionTruthIfNeeded];
+}
+
+#pragma mark - ★Task495-B：分辨率实时真值源（HUD/回显单一事实源）
+
+/// ★Task495-B（问题 2：用户报"分辨率在游戏中调整之后，界面仍显示 100%"）：
+///   当前"生效分辨率%"实时真值。Task339 面板副题/勾选档、HUD RES 段、
+///   设置页滑条回显的统一取值源——不再读存储偏好（profile resolution /
+///   video.resolution 只是"请求值"：两段式提交窗口期、Task53 转置闸拦写
+///   drawable、Task340 门回落 next-launch 时，请求值与实际呈现脱节 =
+///   "UI 显示 125% 而画面/回显仍是 100%"）。
+///   真值优先级：
+///   ① 全屏态：CAMetalLayer.drawableSize 对 surfaceView 点宽 × screenScale
+///      反解（updateSavedResolution 恒等式 drawable = frame × screenScale ×
+///      res 的逆运算）。Task255 对账重写 screenScale/信念后，这里读出的
+///      仍是"实际正在呈现"的比例——对账前漂移期读到的也是真值。
+///   ② 自由窗冻结态（Task277：drawable=整帧钉扎，比值无分辨率语义）或
+///      真值不可读（无 Metal 层 / frame 或 scale 退化 / 比例越界）→ 回退
+///      信念 resolutionScale。
+///   返回四舍五入整数百分比；异常域（≤0 或 >400）回退 100（出厂默认）。
+- (NSInteger)ame495b_liveResolutionPercent {
+    CGFloat ame495b_res = (resolutionScale > 0.01f) ? resolutionScale : 1.0f;
+    // 冻结判定与 updateSavedResolution 入口闸同口径（Task267/279）
+    BOOL ame495b_frozen = (![self ame267_isFullscreenWindow] &&
+                           windowWidth > 0 && windowHeight > 0) || g_ame267_freeformScaled;
+    CGFloat ame495b_frameW = self.surfaceView.frame.size.width;
+    if (!ame495b_frozen && ame495b_frameW > 0.5 && self.screenScale > 0.01 &&
+        [self.surfaceView.layer isKindOfClass:[CAMetalLayer class]]) {
+        CGSize ame495b_ds = ((CAMetalLayer *)self.surfaceView.layer).drawableSize;
+        if (ame495b_ds.width > 1.0) {
+            CGFloat ame495b_ratio = ame495b_ds.width / (ame495b_frameW * self.screenScale);
+            if (ame495b_ratio > 0.05 && ame495b_ratio <= 4.0) {
+                ame495b_res = ame495b_ratio;
+            }
+        }
+    }
+    NSInteger ame495b_pct = (NSInteger)lround((double)ame495b_res * 100.0);
+    if (ame495b_pct <= 0 || ame495b_pct > 400) ame495b_pct = 100;
+    return ame495b_pct;
+}
+
+/// ★Task495-B：真值变化广播（内置变更检测去重——updateSavedResolution 在
+///   旋转/回前台/自由窗转场每 tick 都会跑，同值零广播零 UI 抖动）。
+///   消费面：GameMenuOverlayView stats HUD RES 段、ZL2RendererSettingsPage
+///   分辨率滑条回显（均观察 Ame495BResolutionTruthChanged，object=NSNumber）。
+- (void)ame495b_broadcastResolutionTruthIfNeeded {
+    NSInteger ame495b_pct = [self ame495b_liveResolutionPercent];
+    static NSInteger s_ame495b_lastPosted = -1;
+    if (ame495b_pct == s_ame495b_lastPosted) return;
+    NSInteger ame495b_prev = s_ame495b_lastPosted;
+    s_ame495b_lastPosted = ame495b_pct;
+    NSInteger ame495b_stored = (NSInteger)getPrefFloat(@"video.resolution");
+    if (ame495b_stored <= 0) ame495b_stored = 100;
+    NSLog(@"[Task495-B] resolution truth broadcast: %ld%% (prev=%ld, stored pref=%ld%%, belief res=%.2f)%@",
+          (long)ame495b_pct, (long)ame495b_prev, (long)ame495b_stored,
+          (double)resolutionScale,
+          (ame495b_pct != ame495b_stored)
+              ? @" -- truth diverges from stored request (UI echo follows truth)"
+              : @"");
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"Ame495BResolutionTruthChanged"
+                                                        object:@(ame495b_pct)];
 }
 
 /// ★ Task330：触点时刻几何自愈 —— "SDL 切后台/小窗输入错位"终审收口。
@@ -2932,6 +3020,9 @@ static NSInteger ame283_lastLandscapeDev = 0;
     // ★ Task261：信念链重算完成 → 同步"已同步锚点"（viewDidLayoutSubviews
     //   的尺寸失配检测以此为准；单一写者纪律）。
     ame261_lastSyncedViewSize = self.view.bounds.size;
+    // ★Task495-B：全链重算完成 → 真值广播（变更检测去重；覆盖回前台/
+    //   朝向变化/旋转/偏好变更等一切经过本单点写入者的链路）。
+    [self ame495b_broadcastResolutionTruthIfNeeded];
     CallbackBridge_nativeSendScreenSize(windowWidth, windowHeight);
 }
 
@@ -4015,6 +4106,9 @@ static BOOL ame87_mcVersionRequiresTextureBuffer(NSString *mcVersionId) {
                       self.screenScale, ame255_newScale);
                 self.screenScale = ame255_newScale;
                 [self updateSavedResolution];   // 信念全链重算（surface/window/drawable/announce）
+                // ★Task495-B：AUTO-CORRECT 收敛后 → 真值广播（可正在调 100%↔125%
+                //   往返窗口，HUD/回显以收敛后真值为准）
+                [self ame495b_broadcastResolutionTruthIfNeeded];
             } else {
                 NSLog(@"[SurfaceVC] Task255: auto-correct (%@) drawable=%.0fx%.0f vs surface=%.0fx%.0f "
                       @"(scale %.3f within band, no rewrite)",
@@ -4324,6 +4418,9 @@ static BOOL ame87_mcVersionRequiresTextureBuffer(NSString *mcVersionId) {
         }
     });
     NSLog(@"[SurfaceVC] Task247/248/249: didBecomeActive geometry re-synced x3 + size re-announced (screenScale=%.2f)", self.screenScale);
+    // ★Task495-B：回前台真值广播（回到前台/朝向变化后 HUD RES 段与设置页
+    //   回显对齐当前呈现面；变更检测去重，同值零广播）。
+    [self ame495b_broadcastResolutionTruthIfNeeded];
 }
 
 - (void)ame250_willResignActive {

@@ -85,6 +85,14 @@ static const CGFloat ZL2V13RailWidth = 160.0;          // 任务规格：左轨 
 static const CGFloat ZL2V13RailItemSize = 56.0;        // M3 NavigationRailItem 高
 static const CGFloat ZL2V13RailCapsuleSize = 32.0;     // 32pt 胶囊
 static const CGFloat ZL2V13AnimateDuration = 0.18;     // 全域动画时长（ZL2Shell 同款）
+static const CGFloat ZL2V13PageMaxWidth = 1120.0;      // ★Task499-C：页级包尥帽（宽屏居中）
+// ★Task499-C（iPad 自适应）：页面列包尥最大宽。旧口径三段几何全钉 view 边
+//   （头卡全宽细长条 + 左轨贴屏缘 + 内容列 720 帽悬空居中）→ iPad 横屏
+//   （~1180-1366pt）整页只剩中间一小列，两侧大留白 = 用户复诉“UI 自适应
+//   有问题”根因。修法 = 页级 UILayoutGuide 包尥（≤1120 居中），头卡/轨/内容
+//   全部锚到 guide：窄屏（iPhone）guide 撑满 = 行为零漂移；宽屏整页构图居中
+//   收拢，与 MD3 阅读容器同语义。宽度等式走 999 优先级（窄屏取满宽，宽屏
+//   取帽值），无需 viewWillTransitionToSize 手动重算（约束自适应旋转）。
 
 static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
     UIImage *image = [UIImage systemImageNamed:name];
@@ -178,9 +186,17 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
 @property (nonatomic, strong) UILabel *tagLabel;
 
 // 左轨 / 内容
+// ★Task496-B：轨列竖向滚动容器。轨 9 项 × 56pt + 双分隔线 ≈ 540pt，在最小
+//   可视高（iPhone SE 横屏 / iPad 分屏窄高 ~320-440pt）下底部轨项（模组/
+//   存档/资源包/光影/截图/服务器）溢出屏外不可达（旧口径仅 inequality 底
+//   钉，required 链冲突时引擎随机断钉）。修复 = ZL2SettingsViewController
+//   _railScrollView 同款手法（竖向 UIScrollView 包轨列，短内容不滚）。
+@property (nonatomic, strong) UIScrollView *railScroll;   // ★Task496-B：轨列竖向滚动
 @property (nonatomic, strong) UIStackView *railStack;
 @property (nonatomic, strong) NSMutableArray<ZL2VersionDetailNavItem *> *railItems;
 @property (nonatomic, strong) UIView *contentContainer;
+// ★Task499-C：页级宽度包尥 guide（≤1120 居中；头卡/轨/内容三段全锚此处）
+@property (nonatomic, strong) UILayoutGuide *pageGuide;
 
 // 状态
 @property (nonatomic, copy) NSString *ameV13_profileName;
@@ -238,6 +254,23 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
                                              selector:@selector(ameV13_profileListReloaded:)
                                                  name:@"ReloadProfileList"
                                                object:nil];
+
+    // ★Task499-C：页级包尥 guide（宽屏居中收拢，窄屏撑满零漂移；
+    //   等式走 999 优先级，帽 1120 required，旋转自适应无需手动重算）
+    self.pageGuide = [[UILayoutGuide alloc] init];
+    self.pageGuide.identifier = @"ZL2V13PageWrap";
+    [self.view addLayoutGuide:self.pageGuide];
+    {
+        NSLayoutConstraint *ame499_fill = [self.pageGuide.widthAnchor
+            constraintEqualToAnchor:self.view.widthAnchor
+                           constant:-2 * ZL2V13PageMargin];
+        ame499_fill.priority = 999;
+        [NSLayoutConstraint activateConstraints:@[
+            [self.pageGuide.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
+            [self.pageGuide.widthAnchor constraintLessThanOrEqualToConstant:ZL2V13PageMaxWidth],
+            ame499_fill,
+        ]];
+    }
 
     [self ameV13_buildHeaderCard];
     [self ameV13_buildBody];
@@ -342,8 +375,10 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
 
     [NSLayoutConstraint activateConstraints:@[
         [_headerCard.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
-        [_headerCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:ZL2V13PageMargin],
-        [_headerCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-ZL2V13PageMargin],
+        // ★Task499-C：头卡锚页级包尥 guide（宽屏不再拉成 1300pt+ 细长条，
+        //   完成钮不再钉在极右角；窄屏 guide 撑满 = 行为零漂移）
+        [_headerCard.leadingAnchor constraintEqualToAnchor:self.pageGuide.leadingAnchor],
+        [_headerCard.trailingAnchor constraintEqualToAnchor:self.pageGuide.trailingAnchor],
 
         [_iconBg.leadingAnchor constraintEqualToAnchor:_headerCard.leadingAnchor constant:14],
         [_iconBg.centerYAnchor constraintEqualToAnchor:_headerCard.centerYAnchor],
@@ -361,6 +396,20 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
         [doneButton.trailingAnchor constraintEqualToAnchor:_headerCard.trailingAnchor constant:-6],
         [doneButton.centerYAnchor constraintEqualToAnchor:_headerCard.centerYAnchor],
     ]];
+
+    // ★Task502-A：头卡自高 hug@996（IMG_0854 / mclo.gs/Zp77dRj 病历实锚）——
+    //   原约束集对头卡只有 top/leading/trailing 三面钉 + 上方 textStack.bottom
+    //   ≤ card.bottom-12 一条 required 不等式（纯下限），自高完全悬空任引擎
+    //   解：iPad 实测被整屏拉满（iconBg/doneButton centerY 随之落到屏幕中线），
+    //   轨列/内容容器（top 钉头卡底 + bottom 钉安全区底，双端 required）被压
+    //   成 ~0pt 全灭——左轨 9 项与全部子页不可达，且整页不出界 = 自愈网
+    //   Task500/501-B 双口径（越界/遮挡）零感知零日志。等式 hug@996（Task500
+    //   滚动区 hug 家法同款优先级）钉头卡 = 文本栈高 + 上下 12pt；required ≤
+    //   原样保留兜底（等式恒蕴含不等式，零冲突面）。
+    NSLayoutConstraint *ame502_hug = [_headerCard.bottomAnchor
+        constraintEqualToAnchor:textStack.bottomAnchor constant:12];
+    ame502_hug.priority = 996;
+    ame502_hug.active = YES;
 }
 
 - (void)ameV13_refreshHeader {
@@ -446,12 +495,22 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
     //   上手指落点偏左时极易落进边带外的主观空档，用户感知为"要点靠左才中"。
     //   改为 Fill 全宽行：命中面 = 整列 160pt，视觉内容仍居中不变（胶囊/标签
     //   锚在项中心），零主观空档；分隔线同步全宽（发丝线全宽 = M3 常态）。
+    // ★Task496-B：轨列包进竖向 UIScrollView（不重写页面骨架——轨列仍是同
+    //   一个 _railStack，只是宿主由 self.view 迁入 _railScroll；MD3 风格/
+    //   分隔线/custom spacing 全部保持）。
+    _railScroll = [[UIScrollView alloc] init];
+    _railScroll.backgroundColor = [UIColor clearColor];
+    _railScroll.alwaysBounceVertical = YES;
+    _railScroll.showsVerticalScrollIndicator = NO;
+    _railScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_railScroll];
+
     _railStack = [[UIStackView alloc] init];
     _railStack.axis = UILayoutConstraintAxisVertical;
     _railStack.alignment = UIStackViewAlignmentFill;
     _railStack.spacing = 2;
     _railStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:_railStack];
+    [_railScroll addSubview:_railStack];
 
     _railItems = [NSMutableArray array];
     // (标题, SF 主名, SF 兜底)：ZL2 settingItems 图标语义映射 SF 可用族
@@ -508,10 +567,19 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
         //   fluent NavigationView 窗格（280pt）右侧轨列贴 8pt 边带，比页头卡
         //   凸出 8pt = 用户感知"点位偏左"。对齐后轨列与页头卡同线，彻底
         //   脱离窗格邻接带；命中面仍为整列全宽（372 口径不变）。
-        [_railStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:ZL2V13PageMargin],
-        [_railStack.trailingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:ZL2V13PageMargin + ZL2V13RailWidth],
-        [_railStack.topAnchor constraintEqualToAnchor:_headerCard.bottomAnchor constant:12],
-        [_railStack.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
+        // ★Task496-B：几何钉全部迁到 _railScroll（轨带 = 头卡底→安全区底），
+        //   轨列在滚动内容坐标里铺满滚动区宽度（短内容不滚、长内容可滚，
+        //   ZL2VersionPageBase 骨架同款口径）。
+        // ★Task499-C：轨锚页级包尥 guide（宽屏不再贴屏缘，与头卡同列构图）
+        [_railScroll.leadingAnchor constraintEqualToAnchor:self.pageGuide.leadingAnchor],
+        [_railScroll.trailingAnchor constraintEqualToAnchor:self.pageGuide.leadingAnchor constant:ZL2V13RailWidth],
+        [_railScroll.topAnchor constraintEqualToAnchor:_headerCard.bottomAnchor constant:12],
+        [_railScroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
+
+        [_railStack.topAnchor constraintEqualToAnchor:_railScroll.contentLayoutGuide.topAnchor],
+        [_railStack.bottomAnchor constraintEqualToAnchor:_railScroll.contentLayoutGuide.bottomAnchor],
+        [_railStack.leadingAnchor constraintEqualToAnchor:_railScroll.contentLayoutGuide.leadingAnchor],
+        [_railStack.widthAnchor constraintEqualToAnchor:_railScroll.frameLayoutGuide.widthAnchor],
     ]];
 
     // 内容容器 = 轨右到页尾的整块填充；子页内部自持 999 等式宽度收敛
@@ -523,9 +591,11 @@ static UIImage *ZL2V13SystemImage(NSString *name, NSString *fallback) {
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_contentContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:ZL2V13PageMargin + ZL2V13RailWidth + 4],
+        // ★Task499-C：内容锚页级包尥 guide（宽屏内容区随整页居中收拢，
+        //   子页 999 等式宽度收敛在 guide 宽度域内生效）
+        [_contentContainer.leadingAnchor constraintEqualToAnchor:self.pageGuide.leadingAnchor constant:ZL2V13RailWidth + 4],
         [_contentContainer.topAnchor constraintEqualToAnchor:_headerCard.bottomAnchor constant:12],
-        [_contentContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-ZL2V13PageMargin],
+        [_contentContainer.trailingAnchor constraintEqualToAnchor:self.pageGuide.trailingAnchor],
         [_contentContainer.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
     ]];
 }

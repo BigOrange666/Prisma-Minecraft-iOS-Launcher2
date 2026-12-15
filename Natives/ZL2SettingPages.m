@@ -330,18 +330,28 @@ static NSString *ame_pages_hexFromColor(UIColor *color) {
 //   种子通道落地：general.theme_mode=8 + general.custom_seed_color=<命名
 //   种子 hex>，HCT 令牌生成与既有 5 套同一管线（色值同构）；CUSTOM 自由
 //   取色入口保留（弹层确认写同键，回显按种子归位，见回显器）。
+// ★Task494（泡泡糖调色板，与 ZL2DynamicPalette 侧代理协同）：ZL2Dynamic
+//   Palette 已扩值域收编 mode 9 = 泡泡糖真持久档（种子 0xE06C9F 定义于
+//   彼侧种子表，本文件禁改彼侧）——mode 9 自此【落盘语义】不再作为
+//   翠风的 UI 直达标识；翠风/霞紫的 UI 直达标识同步改用不复用 mode 值
+//   域的隔离标记 @90/@91（仍走 CUSTOM 种子通道，行为不变），mode 9 直
+//   达项走真持久档（setPrefInt theme_mode=9，与 3..7 同链）。落地次序
+//   防御：彼侧值域未到位时 themeMode 回落 0（embermire），回显归位
+//   embermire 位不炸不乱（装机锚 [Ame429] palette hub bootstrap mode=…)。
 // 种子选取：与既有 5 套（冻湖蓝 0x2779B5/森绿 0x2E7D51/暮紫 0x6E56A6/
 //   绯红 0xB4424C/琥珀 0xA97A2C）及 CUSTOM 圆点 12 色（ZL2ThemeCustomSheet
 //   Ame429CustomSeedDots）均不重码——回显归位无歧义。
 static NSString * const Ame432PaletteSeedJadeBreeze = @"#26A69A";  // 翠风：翡翠青（偏青的新鲜翠绿）
 static NSString * const Ame432PaletteSeedRosyCloud  = @"#C0589E";  // 霞紫：霞霭紫（偏粉的晚霞紫）
 
-// UI 直达模式表（建行 + 切轨刷新共用；9/10 = 命名色板 UI 标识，不落盘）
+// UI 直达模式表（建行 + 切轨刷新共用）；★Task494 改版：9 = 泡泡糖真持久档
+// （ZL2DynamicPalette 协同侧种子 0xE06C9F）；90/91 = 翠风/霞紫命名色板 UI
+// 隔离标识（不复用 mode 值域，不落盘，经 CUSTOM 种子通道落地，同 Task432 旧口径）
 static NSArray<NSNumber *> *ame432_paletteUIModes(void) {
     static NSArray *modes = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        modes = @[@0, @1, @3, @4, @5, @6, @7, @9, @10, @8];
+        modes = @[@0, @1, @3, @4, @5, @6, @7, @9, @90, @91, @8];
     });
     return modes;
 }
@@ -349,7 +359,9 @@ static NSArray<NSNumber *> *ame432_paletteUIModes(void) {
 // 现值回显器（mode → UI 列表位）：
 //   mode 2 = embermire 动态重演内部占位（UI 不直达）→ 归位 embermire 位；
 //   mode 8 = CUSTOM 通道 → 种子等于命名色板种子则归位命名位，否则自定义位；
-//   其余精确匹配；未知回落 embermire 位。
+//   ★Task494：mode 9 = 泡泡糖真持久档 → 精确匹配归位泡泡糖位（回显器
+//     通用路径自然覆盖，无需特判）；翠风/霞紫隔离标识 @90/@91 仅在
+//     CUSTOM 种子归位分支出现；未知回落 embermire 位。
 static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
     NSArray<NSNumber *> *modes = ame432_paletteUIModes();
     if (mode == 8) {
@@ -358,10 +370,10 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
         NSString *ame432_jade = [Ame432PaletteSeedJadeBreeze stringByReplacingOccurrencesOfString:@"#" withString:@""];
         NSString *ame432_rosy = [Ame432PaletteSeedRosyCloud stringByReplacingOccurrencesOfString:@"#" withString:@""];
         if ([ame432_norm isEqualToString:ame432_jade]) {
-            return [modes indexOfObject:@9];
+            return [modes indexOfObject:@90];   // ★Task494：翠风 UI 标识 9→90（mode 9 让位泡泡糖真持久档）
         }
         if ([ame432_norm isEqualToString:ame432_rosy]) {
-            return [modes indexOfObject:@10];
+            return [modes indexOfObject:@91];   // ★Task494：霞紫 UI 标识 10→91（隔离标记，同上）
         }
         return [modes indexOfObject:@8];
     }
@@ -497,6 +509,9 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
 @property (nonatomic, strong) ZL2SettingRowList *rendererRow;
 @property (nonatomic, strong) ZL2SettingRowSlider *resolutionRow;
 @property (nonatomic, strong) ZL2SettingRowSwitch *fullscreenRow;
+// ★Task495-B：真值广播观察者武装旗标（ame_rebuildGroups 会重跑 ame_build-
+//   Groups，防重复注册导致的多次回调）。
+@property (nonatomic, assign) BOOL ame495b_observersArmed;
 @end
 
 @implementation ZL2RendererSettingsPage
@@ -571,6 +586,23 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
         setPrefFloat(@"video.resolution", (float)value);
     };
     self.resolutionRow = resolutionRow;
+    // ★Task495-B（问题 2："分辨率在游戏中调整之后，界面仍显示 100%"）：
+    //   本页是 ZL2SettingsViewController 懒建缓存页（childCache 常驻），
+    //   构建后回显靠广播刷新而非重建。游戏内浮动菜单调节（写 profile +
+    //   video.resolution，ame328/338 会话内生效）与 Task255 AUTO-CORRECT
+    //   收敛后都会广播 Ame495BResolutionTruthChanged（object=NSNumber 真值
+    //   百分比，内置变更检测去重）；本行走 ame_setValue: 程序赋值路径
+    //   （不触发 onValueChanged，无回写环路），异步主线程消费（广播可能
+    //   来自会话线程）。真值 = Task255 对账后的呈现面比例，请求值与实际
+    //   呈现脱节时回显以真值为准（诚实口径）。观察者仅武装一次（ame_rebuild
+    //   Groups 重跑 ame_buildGroups 不重复注册）。
+    if (!self.ame495b_observersArmed) {
+        self.ame495b_observersArmed = YES;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(ame495b_resTruthChanged:)
+                                                     name:@"Ame495BResolutionTruthChanged"
+                                                   object:nil];
+    }
 
     // 全屏输出（外接显示器；video.fullscreen_airplay 出厂默认 YES）
     id fullscreenRaw = getPrefObject(@"video.fullscreen_airplay");
@@ -585,8 +617,50 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
     };
     self.fullscreenRow = fullscreenRow;
 
+    // ★Task494（用户指令：自动识别刘海屏机型，设置安全区，设置里加安全区开关）：
+    //   刘海屏安全区总开关（video.notch_safe_area，出厂默认 YES——PLPreferences
+    //   已注册，未注册键 Setter 静默丢弃判例 Task142/143/230）。作用面 =
+    //   游戏内悬浮簇（齿轮把手/FPS 统计条/“菜单”字幕）的默认位与钳位边界
+    //   计入 window.safeAreaInsets 对应方向（横屏按朝向取左右、竖屏取上下），
+    //   关闭 = 恢复贴边布局；已保存的用户自定义百分比位置不强改（只影响
+    //   默认/钳位边界）。变更即广播 Ame494NotchSafeAreaChanged（同构本页
+    //   BackgroundUIEffectChanged 通知模式——GameMenuOverlayView 已有
+    //   观察先例），悬浮层收到后按新开关重铺（restorePositions + clamp，
+    //   自定义位按原百分比重放，仅钳位边界随开关收紧/放开）。
+    ZL2SettingRowSwitch *ame494_notchRow =
+        [[ZL2SettingRowSwitch alloc] initWithTitle:@"" subtitle:nil];
+    ame494_notchRow.title = localize(@"ame494.notch_safe_area.title", @"刘海屏安全区");
+    // ★Task495-B：副题语义更新（“开关是运行期唯一权威；仅首次启动识别机型”
+    //   ——旧文案“自动识别刘海屏机型”描述的是机型判定主导的旧语义）。
+    //   zh-Hans/en 两表同步改 ame494.notch_safe_area.detail，其余 52 表旧
+    //   文案按本轮约定保留不动。
+    ame494_notchRow.subtitle = localize(@"ame494.notch_safe_area.detail",
+        @"开启时悬浮菜单避开刘海/灵动岛安全区，关闭则完全贴边；仅首次启动识别机型定初始值，之后以本开关为准");
+    id ame494_notchRaw = getPrefObject(@"video.notch_safe_area");
+    [ame494_notchRow ame_setOn:ame494_notchRaw ? [ame494_notchRaw boolValue] : YES];
+    ame494_notchRow.onToggle = ^(BOOL on) {
+        // ★Task495-B：用户拨动开关 = 显式意图，同帧落首启识别哨兵——
+        //   此后 ame495b_notchFirstRunInitIfNeeded 永不再跑（含本轮新装机
+        //   “拨开关先于 scene 激活识别”的极端时序：用户意图压过机型判定）。
+        setPrefBool(@"ame494.notch_initialized", YES);
+        setPrefBool(@"video.notch_safe_area", on);
+        // 注册缺失防线（理论不可达：默认表已注册）——诚实落日志不假报成功。
+        //   ★Task494-r1（CI 修复，run 47830418069 ZL2SettingPages.m:618 invalid
+        //   argument type 'void' to unary expression 实锚）：setPrefBool 为 void
+        //   返回（LauncherPreferences.h:83，全仓既有调用均为语句式），不可取反；
+        //   回读校验（getPrefObject）承接同款防线语义。
+        id ame494_written = getPrefObject(@"video.notch_safe_area");
+        if (!ame494_written || [ame494_written boolValue] != on) {
+            NSLog(@"[Task494] notch_safe_area write rejected (key unregistered?)");
+            return;
+        }
+        NSLog(@"[Task494] notch safe area pref -> %d (broadcast Ame494NotchSafeAreaChanged)", on ? 1 : 0);
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"Ame494NotchSafeAreaChanged"
+                                                            object:@(on)];
+    };
+
     ZL2SettingCardGroup *group1 = [[ZL2SettingCardGroup alloc] init];
-    [group1 ame_addRows:@[rendererRow, resolutionRow, fullscreenRow]];
+    [group1 ame_addRows:@[rendererRow, resolutionRow, fullscreenRow, ame494_notchRow]];
     [self ame_addGroup:group1
                      title:localize(@"ame449.setpg.group.renderer", nil)
                        key:@"renderer"
@@ -609,7 +683,7 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
     fsrRow.title = localize(@"preference.title.fsr1_setting", nil);
     fsrRow.subtitle = localize(@"preference.detail.fsr1_setting", nil);
     // ★ Ame361：存储键重映射 mobileglues.*（旧页 Task83 同款——消费方
-    //   JavaLauncher/MobileGlues 读 mobileglues.fsr1_setting；写错段
+    //   JavaLauncher/MobileGL 读 mobileglues.fsr1_setting；写错段
     //   video.fsr1_setting 未注册被静默丢弃 = FSR 档位不生效根因）。
     //   注册表默认为 NSNumber（@(0)），双态解析（旧页 ame130 同款）：
     //   NSString 直用 / NSNumber stringValue / nil 回退出厂默认。
@@ -675,18 +749,28 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
                        key:@"video"
          defaultCollapsed:YES];
 
-    // ── ★ Task344 旧设置全量迁移：MobileGlues 高级九项 ──
+    // ── ★ Task344 旧设置全量迁移：MobileGL 高级九项 ──
     ZL2SettingCardGroup *mgGroup = [[ZL2SettingCardGroup alloc] init];
-    // 渲染后端（getRendererFamilyKeys/Names 与旧页同取值域）
-    NSArray<NSString *> *familyKeys = getRendererFamilyKeys();
-    NSArray<NSString *> *familyNames = getRendererFamilyNames();
+    // ★Task495-B（用户指令）：后端选项收敛为 DirectVulkan / DirectGLES 两项
+    //   （原 getRendererFamilyKeys/Names 三项 mobilegl/gles/mithril 挑行退役）。
+    //   · 键 = 新 canonical 存储值（直接落 mobileglues.renderer_backend，
+    //     消费侧 ame142_effective_backend_key 经 ame495_normalizeRendererBackend
+    //     同时接受新旧名）；
+    //   · 选项名 = 上游后端产品名原文直显（专有名词，零新增 i18n 键）；
+    //   · 读取回显经共享规范化器（auto/vulkan/gles/迁移期物理键 → canonical，
+    //     大小写不敏感；未设/未知 → 默认 DirectVulkan——与 ame142 解析链
+    //     缺省 libMobileGL.dylib=Vulkan 直连逐字对齐）；存量旧值存储层
+    //     原样保留（不丢用户旧值），仅显示/新写走 canonical。
+    NSArray<NSString *> *familyKeys = @[@"DirectVulkan", @"DirectGLES"];
+    NSArray<NSString *> *familyNames = @[@"DirectVulkan", @"DirectGLES"];
     ZL2SettingRowList *backendRow =
         [[ZL2SettingRowList alloc] initWithTitle:@"" subtitle:nil
                                  options:familyNames optionKeys:familyKeys];
     backendRow.title = localize(@"preference.title.renderer_backend", nil);
     backendRow.subtitle = localize(@"preference.detail.renderer_backend", nil);
-    [backendRow ame_reloadSelectedIndex:(NSInteger)[familyKeys indexOfObject:
-        ame_pages_stringOr(getPrefObject(@"mobileglues.renderer_backend"), @"auto")]];
+    NSString *ame495_canon = ame495_normalizeRendererBackend(
+        getPrefObject(@"mobileglues.renderer_backend")) ?: @"DirectVulkan";
+    [backendRow ame_reloadSelectedIndex:(NSInteger)[familyKeys indexOfObject:ame495_canon]];
     backendRow.onSelect = ^(NSInteger index) {
         if (index < 0 || (NSUInteger)index >= familyKeys.count) return;
         setPrefString(@"mobileglues.renderer_backend", familyKeys[index]);
@@ -808,13 +892,27 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
 
     // Task432 退役批次一：旧设置页本体删除，长尾功能迁移见第 8 期报告 §5.4
     //（原「更多视频与图形设置」引流行整行摘除——push LauncherPreferencesViewController
-    //  的兜底链随批次一退役；FSR/MobileGlues/音频行已在上方分组直挂）
+    //  的兜底链随批次一退役；FSR/MobileGL/音频行已在上方分组直挂）
 }
 
 - (void)ame_refreshState {
-    // Task344：新行族（FSR/MobileGlues）一并随切轨刷新——全量重建最简一致
+    // Task344：新行族（FSR/MobileGL）一并随切轨刷新——全量重建最简一致
     //（rendererRow/resolutionRow/fullscreenRow 在 ame_buildGroups 内重读重挂）
     [self ame_rebuildGroups];
+}
+
+// ★Task495-B（问题 2）：分辨率行回显跟随实时真值广播——ame_setValue: 为
+//   程序赋值路径（ZL2SettingRowSlider 契约：不触发 onValueChanged，无回写
+//   环路）。滑条域 25-150，ame_setValue 自带 clamp；越域真值（理论不可达，
+//   出厂/菜单档均在域内）按最近合法档回显。
+- (void)ame495b_resTruthChanged:(NSNotification *)note {
+    if (![note.object isKindOfClass:[NSNumber class]]) return;
+    NSInteger ame495b_pct = [note.object integerValue];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.resolutionRow) return;   // 页面已卸载/未构建（懒建缓存页）
+        [self.resolutionRow ame_setValue:ame495b_pct];
+        NSLog(@"[Task495-B] settings resolution row echo -> %ld%%", (long)ame495b_pct);
+    });
 }
 
 @end
@@ -927,15 +1025,61 @@ static NSUInteger ame432_paletteEchoIndex(NSInteger mode) {
     ame473_isoRow.title = localize(@"ame473.setpg.global_isolation", @"版本隔离");
     ame473_isoRow.subtitle = localize(@"ame473.setpg.global_isolation.detail",
         @"全局默认档：开启后每个版本使用独立游戏目录（mods/存档等存于版本文件夹）");
-    [ame473_isoRow ame_setOn:getPrefBool(@"versionIsolation")];
+    // ★Task499 纠偏：真键路径 = general.versionIsolation。注册物理位于
+    //   PLPreferences if(global) 块 general 字典（@"versionIsolation": @YES）——
+    //   Task496 误判注册在 internal 子字典，把读写换到 internal.versionIsolation
+    //   = 换到不存在的键：Setter 静默丢弃（写失败被吞）+ Getter 恒 NO，开关
+    //   从未落盘，任何重建（切设置轨/重进/重启）按"读不到=NO"回显 = 用户复诉
+    //   "点开就被关闭"。本轮读写两侧统一 general. 前缀（ZL2GamePath
+    //   globalIsolationDefault 同刀互指）；并补回读校验（Task494-r1 判例，
+    //   刘海屏开关同款正面教材）——写入被拒当场落日志，不再假报 persisted。
+    //   默认值 @YES（用户钦定"版本隔离开关默认开启"）。
+    NSString *ame499_isoKey = @"general.versionIsolation";
+    [ame473_isoRow ame_setOn:getPrefBool(ame499_isoKey)];
     ame473_isoRow.onToggle = ^(BOOL on) {
-        setPrefBool(@"versionIsolation", on);
+        setPrefBool(ame499_isoKey, on);
+        id ame499_readback = getPrefObject(ame499_isoKey);
+        if ([ame499_readback boolValue] == on) {
+            NSLog(@"[Task499-A] versionIsolation pref -> %d (persisted, general. key, readback OK)", on ? 1 : 0);
+        } else {
+            NSLog(@"[Task499-A] versionIsolation write REJECTED (readback=%@) -- key unregistered?",
+                  ame499_readback);
+        }
         [[NSNotificationCenter defaultCenter] postNotificationName:@"ReloadProfileList" object:nil];
     };
     [ame473_isoGroup ame_addRow:ame473_isoRow];
     [self ame_addGroup:ame473_isoGroup
                      title:localize(@"ame473.setpg.group.isolation", @"版本隔离")
                        key:@"isolation_task473"
+         defaultCollapsed:NO];
+
+    // ── ★Task503：匿名信息收集（IndieFeedback 通道；默认开 = 用户钦定「欢迎
+    //    界面和设置要搞个关闭选项，但是默认开启」）——与欢迎⑥完成页开关读写
+    //    同键（general.telemetry_enabled，PLPreferences 注册默认 @YES）互为
+    //    镜像；运行时发送闸门在 AmeTelemetry ame503_isEnabled（发送前读键，
+    //    用户随时关 = 静默停发 + 离线队列清空）。回读校验 = Task494-r1 判例。
+    ZL2SettingCardGroup *ame503_telGroup = [[ZL2SettingCardGroup alloc] init];
+    ZL2SettingRowSwitch *ame503_telRow =
+        [[ZL2SettingRowSwitch alloc] initWithTitle:@"" subtitle:nil];
+    ame503_telRow.title = localize(@"ame503.telemetry.title", @"匿名数据收集");
+    ame503_telRow.subtitle = localize(@"ame503.telemetry.settings.detail",
+        @"通过 IndieFeedback 匿名收集设置项、环境、语言与崩溃记录，用于改进 Prisma 2。仅随机匿名 ID——不含账号、文件或路径。");
+    NSString *ame503_telKey = @"general.telemetry_enabled";
+    [ame503_telRow ame_setOn:getPrefBool(ame503_telKey)];
+    ame503_telRow.onToggle = ^(BOOL on) {
+        setPrefBool(ame503_telKey, on);
+        id ame503_readback = getPrefObject(ame503_telKey);
+        if ([ame503_readback boolValue] == on) {
+            NSLog(@"[Task503] telemetry pref -> %d (persisted, general. key, readback OK)", on ? 1 : 0);
+        } else {
+            NSLog(@"[Task503] telemetry pref write REJECTED (readback=%@) -- key unregistered?",
+                  ame503_readback);
+        }
+    };
+    [ame503_telGroup ame_addRow:ame503_telRow];
+    [self ame_addGroup:ame503_telGroup
+                     title:localize(@"ame503.telemetry.group", @"隐私与诊断")
+                       key:@"privacy_task503"
          defaultCollapsed:NO];
 
 
@@ -2138,13 +2282,15 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     };
     self.themeRow = themeRow;
 
-    // ★Task429→★Task432：主题色板行（行 2 = 主题色板选择；列表 =
-    //   embermire/跟随背景/五预设/翠风/霞紫/CUSTOM）。预设 mode 值域与
-    //   ZL2DynamicPalette Ame429ThemeMode 逐一对应（mode 2 = embermire 动态
-    //   重演内部占位，UI 不直达）；★Task432 翠风/霞紫 = 命名预设种子经
-    //   CUSTOM 种子通道落地（UI 标识 mode 9/10 不落盘，实际写 mode 8 +
-    //   general.custom_seed_color，详见文件头 ame432 色板注记），CUSTOM
-    //   自由取色入口保留。
+    // ★Task429→★Task432→★Task494：主题色板行（行 2 = 主题色板选择；列表 =
+    //   embermire/跟随背景/五预设/泡泡糖/翠风/霞紫/CUSTOM）。预设 mode 值域
+    //   与 ZL2DynamicPalette Ame429ThemeMode 逐一对应（mode 2 = embermire
+    //   动态重演内部占位，UI 不直达）；★Task494 泡泡糖 = mode 9 真持久档
+    //   （种子 0xE06C9F 定义于 ZL2DynamicPalette 协同侧，与 3..7 同链落盘）；
+    //   ★Task432 翠风/霞紫 = 命名预设种子经 CUSTOM 种子通道落地（UI 标识
+    //   ★Task494 起改用隔离标记 90/91 不复用 mode 值域、不落盘，实际写
+    //   mode 8 + general.custom_seed_color，详见文件头 ame432 色板注记），
+    //   CUSTOM 自由取色入口保留。
     NSArray<NSString *> *ame429_paletteLabels = @[
         localize(@"ame429.f.palette.embermire", @"Embermire（默认）"),
         localize(@"ame429.f.palette.follow", @"跟随背景"),
@@ -2153,6 +2299,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         localize(@"ame429.f.palette.dusk", @"暮紫"),
         localize(@"ame429.f.palette.crimson", @"绯红"),
         localize(@"ame429.f.palette.amber", @"琥珀"),
+        localize(@"ame429.f.palette.bubblegum", @"泡泡糖"),   // ★Task494：mode 9 真持久档（种子 0xE06C9F，协同侧定义）
         localize(@"ame432.f.palette.jade", @"翠风"),
         localize(@"ame432.f.palette.rosy", @"霞紫"),
         localize(@"ame429.f.palette.custom", @"自定义…"),
@@ -2162,7 +2309,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         [[ZL2SettingRowList alloc] initWithTitle:@"" subtitle:nil
                                   options:ame429_paletteLabels optionKeys:nil];
     ame429_paletteRow.title = localize(@"ame429.f.palette.title", @"主题色板");
-    ame429_paletteRow.subtitle = localize(@"ame432.f.palette.subtitle", @"跟随背景自动取色，或选择命名色板（含翠风/霞紫）");
+    ame429_paletteRow.subtitle = localize(@"ame432.f.palette.subtitle", @"跟随背景自动取色，或选择命名色板（含泡泡糖/翠风/霞紫）");
     {
         // 现值回显（mode → UI 列表位；mode 2 重演占位归位 embermire 位；
         // mode 8 按种子归位翠风/霞紫/自定义位——回显器共用见文件头）
@@ -2172,13 +2319,14 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     ame429_paletteRow.onSelect = ^(NSInteger index) {
         if (index < 0 || (NSUInteger)index >= ame429_paletteModes.count) return;
         NSInteger ame429_mode = ame429_paletteModes[index].integerValue;
-        if (ame429_mode == 9 || ame429_mode == 10) {
-            // ★Task432：翠风/霞紫 = 命名预设种子走 CUSTOM 通道（mode 8 +
-            //   general.custom_seed_color），HCT 令牌管线与既有 5 套同链；
-            //   种子值与 CUSTOM 圆点/既有预设均不重码（回显无歧义）
+        if (ame429_mode == 90 || ame429_mode == 91) {
+            // ★Task432 翠风/霞紫 + ★Task494 标识隔离：命名预设种子走 CUSTOM
+            //   通道（mode 8 + general.custom_seed_color），HCT 令牌管线与
+            //   既有 5 套同链；种子值与 CUSTOM 圆点/既有预设均不重码（回显
+            //   无歧义）。UI 标识 90/91 不落盘（mode 9 已让位泡泡糖真持久档）。
             setPrefString(@"general.custom_seed_color",
-                          (ame429_mode == 9) ? Ame432PaletteSeedJadeBreeze
-                                             : Ame432PaletteSeedRosyCloud);
+                          (ame429_mode == 90) ? Ame432PaletteSeedJadeBreeze
+                                              : Ame432PaletteSeedRosyCloud);
             setPrefInt(@"general.theme_mode", (NSInteger)Ame429ThemeModeCustom);
             [[ZL2DynamicPalette shared] ame429_reloadAndApply];
             return;
@@ -2190,6 +2338,8 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
             [ame429_sheet ame429_presentFromViewController:weakSelf];
             return;
         }
+        // ★Task494：mode 9（泡泡糖）与 0/1/3..7 同链真持久落盘——
+        //   生效面 = ZL2DynamicPalette 协同侧值域/种子表（0xE06C9F）。
         setPrefInt(@"general.theme_mode", ame429_mode);
         // 生效链：HCT 色板 → 推 ZL2Theme 活动覆盖层 → Task346 根重建
         // （跟随背景模式内部先落 embermire 再后台取色补推）
@@ -4071,9 +4221,9 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         @[@"Mesa 3D",         @"ame428.dep.mesa",
           @"MIT",
           @"https://gitlab.freedesktop.org/mesa/mesa"],
-        @[@"MobileGlues",     @"ame428.dep.mobileglues",
+        @[@"MobileGL",     @"ame428.dep.mobileglues",
           @"GNU LGPL v2.1",
-          @"https://github.com/MobileGL-Dev/MobileGlues/blob/main/LICENSE"],
+          @"https://github.com/MobileGL-Dev/MobileGL/blob/main/LICENSE"],
         @[@"Caciocavallo",    @"ame428.dep.caciocavallo",
           @"GNU GPL v2",
           @"https://github.com/PojavLauncherTeam/caciocavallo/blob/master/LICENSE"],

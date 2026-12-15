@@ -84,12 +84,141 @@ static UIImage *ZL2SIDSystemImage(NSString *name, NSString *fallback) {
     return image;
 }
 
+// ★Task495-B 防溢出审计（问题 3："各个界面的屏幕尺寸要么自适应要么可以上下
+//   滑动"）——主要页面滚动/自适应容器结论清单（本文件为唯一"需修"项）：
+//   · ZL2SettingPages（全部设置子页）      已有：ZL2SettingPage.viewDidLoad
+//                                          scrollView（锚 436 行）+ 组卡栈
+//   · ZL2HomeViewController（主页/版本卡）  已有：主页网格 UICollectionView +
+//                                          菜单面板竖向 menuScrollView
+//   · ZL2RendererRepoViewController        已有：UITableView（仓库列表）
+//   · ZL2PluginRepoViewController /        已有：UITableView（仓库/管理列表）+
+//     ZL2PluginListViewController /            ZL2PluginDetailViewController 表单
+//     ZL2PluginDetailViewController
+//   · ZL2VersionPages 家族（Overview/Mods/ 已有：ZL2VersionPageBase
+//     Saves/Packs/Screenshots/Servers/        ameV13_installContentSkeleton
+//     Config/PLComponentsPage/               scrollView + 内容列）
+//     ZL2ComponentVersionListPage
+//   · ZL2VersionsViewController /          已有：scrollView（版本卡列）/
+//     ZL2VersionListPage /                     UITableView（版本列表）
+//     ZL2VersionDetailViewController /         scrollView（详情）/ chips+table
+//     ZL2GameDownloadViewController /          （chipsScroll 横滑 + 列表）
+//     ZL2DownloadViewController                左轨 railScroll + 子页自滚
+//   · MultiplayerViewController（多人页）   已有：UITableView（inset grouped）
+//   · TerracottaViewController             已有：scrollView + mainStack
+//   · 文件/存档页 FileListViewController   已有：self.tableView（文件列表）；
+//     （存档管理走 ZL2VersionSavesPage）       存档页走骨架 scrollView
+//   · ZL2AccountsViewController /          已有：scrollView（账号卡/DataExport/
+//     DataExportViewController /              陀螺仪调参/主题自定义 sheet/资源
+//     ZL2GyroTunerViewController /            搜索表/图片查看器缩放滚动）
+//     ZL2ThemeCustomSheet /
+//     ZL2AssetSearchViewController /
+//     ZL2V13ImageViewer
+//   · ZL2SearchIdViewController（搜索ID页）【需修】——见下方 resultScroll：
+//     结果卡原仅顶部钉输入框、卡底被内容撑高且无任何钉到视图的约束，
+//     横屏锁定布局（可视高 ~320-440pt）下卡尾段溢出屏外无法触达。
+//   实施范围收敛在"防溢出"目标内：仅对需修页把内容包进竖向 UIScrollView
+//   （或自适应压缩布局），不重写页面骨架、不改 MD3 风格与导航结构。
+//
+// ★Task502-B 第四轮（IMG_0854 / mclo.gs/Zp77dRj 病历：版本详情页头卡整屏
+//   拉满、左轨被压灭、iconBg/完成钮落屏幕中线）
+//   · ZL2VersionDetailViewController       【需修→已修】——头卡原约束集只有
+//     top/leading/trailing 三面钉 + 内容 ≤ 下限不等式（自高悬空任引擎解），
+//     iPad 实测整屏拉满且不出界 = 越界/遮挡双口径零感知；等式 hug@996 钉
+//     头卡 = 文本栈高+24（Task500 滚动区 hug 家法），required ≤ 保留兜底
+//   · 全局兜底网                          【扩口径】——UIKit+hook.m 饿死探针
+//     （log-only）：胖块（≥85% 页高非滚动在界内）+ 可见饿死兄弟（<24pt 滚动
+//     容器或带子视图）→ starved-stack sighting 一次取证；wrap 不解饿死，
+//     hug 结构修复留逐页手术（本页即首轮手术对象）
+//
+// ★Task500-B 第三轮（PW2Cduc 截图病历：macOS 可调矮窗口两页内容不可达）
+//   · ZL2VersionListPage（下载详情页）    【需修→已修】——顶部滚动区
+//     _topScroll（头卡+筛选面板宿主，hug@996 恰包内容/矮窗内部滚动）+
+//     列表钉底永不消失（≥120pt 软下限 @997 让位）
+//   · ZL2AssetSearchViewController        【需修→已修】——右栏筛选面板
+//     _panelScroll（hug@996 + bottom-fill@995，矮窗面板内部滚动）+
+//     面板隐藏同步宿主显隐
+//   · 全局兜底网                          【新增】——UIKit+hook.m
+//     UIViewController(Ame500OverflowNet) viewDidLayoutSubviews 交换点：
+//     ZL2 页族"越界>24pt 两轮确认 + 无高覆盖滚动容器"→ 自动包竖向滚动
+//     （幂等一次性）；已自滚页只落 sighting 取证日志（官方台账）。逐页
+//     手术（本轮两页 + Task495/496 历轮）仍是首选，自愈网只兜残网。
+//
+// ★Task496-B 第二轮深度审计（更严口径：逐页走"最长内容路径"——全展开分组
+//   +键盘弹出 / 长描述 / 长摘要 / 长版本名 / 长房间列表 / 面包屑+长列表，
+//   最小可视高 ~320pt iPhone SE 横屏 / iPad 分屏窄高）——结论清单（页面/结论/
+//   证据锚，补修面各文件内均有 ★Task496-B 注释锚）：
+//   · AboutViewController                   OK：scrollView+stack 四边+宽度钉（L48-73）
+//   · ZL2SettingPages（基类+10 子页）        OK：ZL2SettingPage scrollView 骨架
+//                                            （L400-453）全部子页继承（.h L52-97）
+//   · ZL2SettingsViewController（设置枢纽）  OK：左轨 8 项已包 railScrollView
+//                                            （L237-281，版本详情轨同款先例）
+//   · ZL2HomeViewController                 OK：主页网格 UICollectionView +
+//                                            右栏 menuScrollView（L1077-1094）+
+//                                            启动卡钉底（Task415c）
+//   · ZL2VersionsViewController             OK：scrollView（L229-272）+ 清理页
+//                                            scrollView（L1629-1687）
+//   · ZL2VersionDetailViewController        【补修】左轨 9×56pt≈540pt 无滚动，
+//                                            仅 inequality 底钉 → railScroll
+//                                            竖向滚动（本文件外，该 .m 内锚）
+//   · ZL2VersionPages 家族（8 叶页）         OK：ameV13_installContentSkeleton
+//                                            9 装配点全覆盖（L421 定义 +
+//                                            L739/1897/3020/3382/3705/3963/
+//                                            4486/4767）
+//   · ZL2VersionListPage / ZL2RendererRepo  OK：UITableView 自适应行高
+//                                            （ListPage L712-714 / Repo L171）
+//   · ZL2PluginRepoViewController /         OK：UITableView 自适应（Repo
+//     ZL2PluginListViewController             L198-199 / List L288-289）
+//   · ZL2PluginDetailViewController         【补修】信息行 detailTextLabel
+//                                            numberOfLines=0 但默认 44pt 行剪尾
+//                                            → 行高 boundingRect 自适应
+//   · ZL2M3DialogHost（M3 弹窗，41 调用面）  【补修】正文无界 + 卡高无帽，
+//                                            长正文（模组更新列表）上下溢出
+//                                            → bodyScroll + 卡高 ≤ 安全区-32
+//   · ZL2AssetSearchViewController          【补修】五处底部弹层固定高
+//                                            480/420/420/420/280 > 320pt 视口
+//                                            → ame496b 高度域自适应
+//   · MultiplayerViewController             OK：UITableView inset grouped 全屏
+//                                            （L488-495）；【补修】键盘避让 inset
+//   · TerracottaViewController              OK：scrollView+mainStack 四边+宽钉
+//                                            （L354-373）
+//   · FileListViewController /              OK：UITableViewController（面包屑 =
+//     FolderBrowserViewController             nav title 截断，L163-168）
+//   · ZL2AccountsViewController /           OK：scrollView 四边+宽度钉
+//     DataExportViewController /              （Accounts L487-508 / Export L51-134）
+//   · ZL2ThemeCustomSheet /                 OK：scroll 四边+宽度钉（Custom L271/
+//     ZL2GyroTunerViewController /            Gyro L83-157）；【补修】键盘避让
+//     PLTaskProgressViewController /          inset；PLTaskProgress/Modpack Export
+//     ModpackExportViewController /           既有 scrollView 骨架 OK
+//   · ZL2SearchIdViewController（搜索ID页）  OK：495-B resultScroll 修复复核在位
+//                                            （L296-307 / L554-565）；【补修】键盘
+//                                            避让 inset（本文件 ame496b_ 键盘块）
+//   · 帮助/FAQ 页                            N/A：旧壳 LauncherHelpViewController
+//                                            已随 Task343 物理退役，help-faq.json
+//                                            无原生渲染面（仅站点 troubleshooting）
+//   · LauncherPrefContCfgViewController     【补修】手柄采集模态 AME428Capture
+//                                            纵向链超 320pt（示意图 aspect 等式
+//                                            + 宽钉过定）→ 宽度量三取小自适应
+//   · 键盘避让总账                           补 4 面：搜索ID页/版本弹层表/主题
+//                                            自定义页/多人页（各文件 ame496b_ 键
+//                                            盘块）；设置页 scroll 已有 Interactive
+//                                            dismiss（L402）不重复加
+
 @interface ZL2SearchIdViewController () <UITextFieldDelegate>
 @property (nonatomic, strong) UITextField *idField;
 @property (nonatomic, strong) NSMutableArray<UIControl *> *platformChips;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *platformChipLabels;
 @property (nonatomic, assign) NSInteger platform;   // 1 = Modrinth / 2 = CurseForge
 @property (nonatomic, strong) UIControl *searchButton;
+
+// ★Task495-B（问题 3："各个界面的屏幕尺寸要么自适应要么可以上下滑动"）：
+//   结果区竖向滚动容器。本页原为横屏锁定布局下唯一无滚动容器的主页面：
+//   _resultCard 仅顶部钉输入框、底部只被自身内容撑高（卡底无任何钉到
+//   视图的约束），横屏 iPhone/小窗高度 ~320-440pt 时，图标行+描述+标签
+//   + 96pt 截图条 + 三颗 40-44pt 动作钮的内容高远超可视区，卡底部溢出
+//   屏外且无法触达（Task432 追加动作列后更甚）。修复 = 结果区包进竖向
+//   UIScrollView（ZL2VersionPageBase ameV13_installContentSkeleton 同款
+//   口径：contentLayoutGuide 四边 + 宽度钉 frame，MD3 风格/导航结构不动）。
+@property (nonatomic, strong) UIScrollView *resultScroll;   // ★Task495-B：结果区竖向滚动
 
 @property (nonatomic, strong) UIView *resultCard;
 @property (nonatomic, strong) UIImageView *iconView;
@@ -115,6 +244,9 @@ static UIImage *ZL2SIDSystemImage(NSString *name, NSString *fallback) {
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UILabel *statusLabel;
 
+// ★Task496-B：键盘避让观察者（结果滚动区 inset 调整；dealloc 摘除）
+@property (nonatomic, strong, nullable) id keyboardObserver;
+
 @property (nonatomic, strong, nullable) NSDictionary *fetchedProject;
 @property (nonatomic, strong, nullable) NSDictionary *fetchedRaw;   // ★Task432：原始响应（轨路由 + gallery 消费）
 @end
@@ -126,6 +258,41 @@ static UIImage *ZL2SIDSystemImage(NSString *name, NSString *fallback) {
     self.view.backgroundColor = [ZL2Theme surface];
     _platform = 1;
     [self ame_buildViews];
+    [self ame496b_installKeyboardAvoidance];
+}
+
+// ★Task496-B 键盘避让（本轮审计口径：确有输入框的页面补 keyboard inset）：
+//   本页唯一输入面 _idField 顶部钉死、结果滚动区 _resultScroll 占其下全部
+//   空间——键盘弹出时滚动区下缘整段被盖（iOS 14 部署目标无系统级滚动视
+//   图自动避让），结果卡尾段不可达。修复 = UIKeyboardWillChangeFrame 观察
+//   者按键盘与视口重叠量调 _resultScroll.contentInset.bottom（隐藏时归零），
+//   结果卡已加载时 scrollRectToVisible 把卡顶拉回可视带。
+- (void)ame496b_installKeyboardAvoidance {
+    __weak typeof(self) wself = self;
+    self.keyboardObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIKeyboardWillChangeFrameNotification
+                    object:nil queue:[NSOperationQueue mainQueue]
+        usingBlock:^(NSNotification *note) {
+            __strong typeof(wself) sself = wself;
+            if (!sself) return;
+            CGRect kbEnd = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+            CGFloat overlap = MAX(0.0, sself.view.bounds.size.height - kbEnd.origin.y);
+            UIEdgeInsets inset = sself.resultScroll.contentInset;
+            inset.bottom = (overlap > 0.0) ? overlap + 8.0 : 0.0;
+            sself.resultScroll.contentInset = inset;
+            if (overlap > 0.0 && sself.resultCard.superview != nil) {
+                CGRect cardTop = CGRectMake(0, sself.resultCard.frame.origin.y,
+                                            1.0, 1.0);
+                [sself.resultScroll scrollRectToVisible:cardTop animated:YES];
+            }
+        }];
+}
+
+- (void)dealloc {
+    if (_keyboardObserver != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_keyboardObserver];
+        _keyboardObserver = nil;
+    }
 }
 
 #pragma mark - 布局
@@ -214,12 +381,23 @@ static UIImage *ZL2SIDSystemImage(NSString *name, NSString *fallback) {
     [self.view addSubview:_searchButton];
 
     // 结果卡（ZL2 ResultProjectLayout 简化：图标 + 标题/作者 + 描述 + 统计 + 标签）
+    // ★Task495-B：卡本体改挂进结果区竖向滚动容器（_resultScroll），卡自身
+    //   几何/样式/MD3 语义零改动（防溢出改造只动宿主层级，不重写骨架）。
     _resultCard = [[UIView alloc] init];
     _resultCard.backgroundColor = [ZL2Theme surfaceBright];
     _resultCard.layer.cornerRadius = [ZL2Theme radiusL];
     _resultCard.translatesAutoresizingMaskIntoConstraints = NO;
     _resultCard.hidden = YES;
-    [self.view addSubview:_resultCard];
+
+    // ★Task495-B：竖向滚动容器——占满输入行以下全部可视区；短内容不滚动
+    //   （contentLG.bottom ≥ 卡底 + 12 = 空态时内容列顶部对齐、不强行拉伸）。
+    _resultScroll = [[UIScrollView alloc] init];
+    _resultScroll.backgroundColor = [UIColor clearColor];
+    _resultScroll.alwaysBounceVertical = YES;
+    _resultScroll.showsVerticalScrollIndicator = YES;
+    _resultScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_resultScroll];
+    [_resultScroll addSubview:_resultCard];
 
     _iconView = [[UIImageView alloc] init];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
@@ -457,9 +635,18 @@ static UIImage *ZL2SIDSystemImage(NSString *name, NSString *fallback) {
         [searchLabel.centerXAnchor constraintEqualToAnchor:_searchButton.centerXAnchor],
         [searchLabel.centerYAnchor constraintEqualToAnchor:_searchButton.centerYAnchor],
 
-        [_resultCard.topAnchor constraintEqualToAnchor:_idField.bottomAnchor constant:16],
-        [_resultCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [_resultCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [_resultScroll.topAnchor constraintEqualToAnchor:_idField.bottomAnchor constant:16],
+        [_resultScroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [_resultScroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [_resultScroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        // ★Task495-B：滚动内容口径（ZL2VersionPageBase 骨架同款）——卡顶/
+        //   卡侧钉 contentLayoutGuide、卡底 ≥ contentLG.bottom（短内容不滚），
+        //   卡宽 = 滚动区可视宽（内容高度全由卡自身撑出）。
+        [_resultCard.topAnchor constraintEqualToAnchor:_resultScroll.contentLayoutGuide.topAnchor],
+        [_resultCard.leadingAnchor constraintEqualToAnchor:_resultScroll.contentLayoutGuide.leadingAnchor],
+        [_resultCard.trailingAnchor constraintEqualToAnchor:_resultScroll.contentLayoutGuide.trailingAnchor],
+        [_resultScroll.contentLayoutGuide.bottomAnchor constraintGreaterThanOrEqualToAnchor:_resultCard.bottomAnchor constant:12],
+        [_resultCard.widthAnchor constraintEqualToAnchor:_resultScroll.frameLayoutGuide.widthAnchor],
 
         [_iconView.topAnchor constraintEqualToAnchor:cardLG.topAnchor constant:12],
         [_iconView.leadingAnchor constraintEqualToAnchor:cardLG.leadingAnchor],

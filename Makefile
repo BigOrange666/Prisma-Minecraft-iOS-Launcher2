@@ -137,13 +137,13 @@ METHOD_PACKAGE = \
 	else \
 		IPA_SUFFIX=".ipa"; \
 	fi; \
-	rm -f $(OUTPUTDIR)/com.prisma-devs.prisma-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX; \
-	rm -f $(OUTPUTDIR)/com.prisma-devs.prisma.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX; \
+	rm -f $(OUTPUTDIR)/com.prisma-devs.prisma2-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX; \
+	rm -f $(OUTPUTDIR)/com.prisma-devs.prisma2.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX; \
 	if [ '$(SLIMMED_ONLY)' = '0' ]; then \
-		zip --symlinks -r $(OUTPUTDIR)/com.prisma-devs.prisma-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload; \
+		zip --symlinks -r $(OUTPUTDIR)/com.prisma-devs.prisma2-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload; \
 	fi; \
 	if [ '$(SLIMMED)' = '1' ] || [ '$(SLIMMED_ONLY)' = '1' ]; then \
-		zip --symlinks -r $(OUTPUTDIR)/com.prisma-devs.prisma.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
+		zip --symlinks -r $(OUTPUTDIR)/com.prisma-devs.prisma2.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
 	fi
 
 # Function to download and unpack Java runtimes.
@@ -509,6 +509,7 @@ dep_shader_shims: dep_mg
 		-I$(SOURCEDIR)/Natives/external/MobileGlues/MobileGlues-cpp/3rdparty/glslang \
 		-o $(WORKINGDIR)/libshaderc_impl.dylib \
 		$(SOURCEDIR)/Natives/shaderc_impl_glue.c \
+		$(SOURCEDIR)/Natives/spirv_tools_impl.c \
 		"$$mg_spirv_a" \
 		"$$mg_glslang_a" \
 		"$$mg_rl_a" \
@@ -761,6 +762,95 @@ dep_virgl_compile:
 	install_name_tool -id @rpath/libOSMesaVirgl.dylib $(WORKINGDIR)/libOSMesaVirgl.dylib || exit 1
 	echo '[Amethyst v$(VERSION)] dep_virgl - end'
 
+# ===== Task492: Zink26（Mesa 26.3.1 OSMesa 复活 + zink over MoltenVK）=====
+# 独立构建目标，不接主构建链：zink26 = 渲染器插件仓库件（Task490 钦定架构——
+# 内置 MobileGL 唯一 vendored，插件仓库按需分发），插件包本体由
+# zink26-build workflow（workflow_dispatch）跑本目标产出后打。
+#   - mesa-26.3.1.tar.xz（archive.mesa3d.org / debian 双源，dep_virgl 同款）
+#   - patches/mesa-zink26-osmesa-revive.patch：OSMesa 前端 25.0→26.3.1 回植
+#     （targets/frontends/meson 嫁接 + include/GL/osmesa.h 回归 + zink
+#     VK_LIBNAME→libMoltenVK.dylib；Mesa 25.1 起 OSMesa 官方移除，补丁复活）
+#   - gallium-drivers=zink,softpipe：osmesa 前端 require swrast（softpipe 供）
+#     + zink 主体（GALLIUM_DRIVER=zink 运行时选择，inline_sw_helper zink 分支
+#     原生支持 null winsys → zink_create_screen）
+#   - zink 运行时 dlopen("libMoltenVK.dylib")（补丁改 VK_LIBNAME；构建期零
+#     Vulkan 链接面，运行时用主二进制 @executable_path/Frameworks 的 MoltenVK，
+#     与 vendored Mesa 25.0.7 装机语义同源）
+ZINK26_MESA_VERSION ?= 26.3.1
+# Task217 hotfix 2 判例同款：部署目标类 env 污染 build 机探测，meson setup 前剥除。
+ZINK26_ENV_CLEAN = env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET -u TVOS_DEPLOYMENT_TARGET -u WATCHOS_DEPLOYMENT_TARGET -u XROS_DEPLOYMENT_TARGET -u SDKROOT
+
+dep_zink26:
+	echo '[Amethyst v$(VERSION)] dep_zink26 - start (Mesa $(ZINK26_MESA_VERSION) OSMesa revive + zink)'
+	mkdir -p $(WORKINGDIR)
+	# ---- 0. cross/native file（dep_virgl 同款工具链；external/mesa = vulkan/EGL 头桩） ----
+	rm -rf $(WORKINGDIR)/zink26-src $(WORKINGDIR)/zink26-build
+	printf '%s\n' \
+		'[binaries]' \
+		"c = 'clang'" \
+		"cpp = 'clang++'" "objc = 'clang'" \
+		"ar = 'ar'" \
+		"strip = 'strip'" \
+		"pkg-config = 'pkg-config'" \
+		'' \
+		'[properties]' \
+		"c_args = ['-arch','arm64','-miphoneos-version-min=14.0','-fno-common','-isysroot','$(SDKPATH)','-I$(SOURCEDIR)/Natives/external/mesa']" \
+		"cpp_args = ['-arch','arm64','-miphoneos-version-min=14.0','-fno-common','-isysroot','$(SDKPATH)','-I$(SOURCEDIR)/Natives/external/mesa']" \
+		"c_link_args = ['-arch','arm64','-miphoneos-version-min=14.0','-isysroot','$(SDKPATH)']" \
+		"cpp_link_args = ['-arch','arm64','-miphoneos-version-min=14.0','-isysroot','$(SDKPATH)']" \
+		'' \
+		'[host_machine]' \
+		"system = 'darwin'" \
+		"cpu_family = 'aarch64'" \
+		"cpu = 'aarch64'" \
+		"endian = 'little'" \
+		> $(WORKINGDIR)/zink26-cross.txt
+	printf '%s\n' \
+		'[binaries]' \
+		"c = 'clang'" \
+		"cpp = 'clang++'" "objc = 'clang'" \
+		> $(WORKINGDIR)/zink26-native.txt
+	# ---- 1. 下载 mesa-$(ZINK26_MESA_VERSION) + 应用 OSMesa 复活补丁 ----
+	mkdir -p $(WORKINGDIR)/zink26-src
+	cd $(WORKINGDIR)/zink26-src && \
+		for attempt in 1 2 3 4 5; do \
+			wget_ok=0; \
+			if wget "https://archive.mesa3d.org/mesa-$(ZINK26_MESA_VERSION).tar.xz" --timeout=90 --tries=2 --retry-connrefused -O mesa-$(ZINK26_MESA_VERSION).tar.xz || wget "https://ftp.debian.org/debian/pool/main/m/mesa/mesa_$(ZINK26_MESA_VERSION).orig.tar.xz" --timeout=90 --tries=2 --retry-connrefused -O mesa-$(ZINK26_MESA_VERSION).tar.xz; then wget_ok=1; break; fi; \
+			echo '[zink26] mesa download failed (attempt '$$attempt'/5), retry in 15s'; sleep 15; \
+		done; \
+		[ "$$wget_ok" = "1" ] || { echo '[zink26] FATAL: mesa download failed'; exit 1; }; \
+		rm -rf mesa-$(ZINK26_MESA_VERSION) && tar xf mesa-$(ZINK26_MESA_VERSION).tar.xz; \
+		( cd mesa-$(ZINK26_MESA_VERSION) && patch -p1 < $(SOURCEDIR)/patches/mesa-zink26-osmesa-revive.patch \
+		  && touch src/gallium/targets/osmesa/.task492_patched ) || exit 1
+	test -f $(WORKINGDIR)/zink26-src/mesa-$(ZINK26_MESA_VERSION)/src/gallium/targets/osmesa/.task492_patched || { echo 'ERROR: zink26 osmesa revive patch not applied'; exit 1; }
+	# ---- 1b. MoltenVK 头桩 SDK 布局（26.3.1 zink darwin require -Dmoltenvk-dir：\
+	#   探测链 <dir>/MoltenVK/include；external/mesa/MoltenVK 头桩 mvk_*.h 复刻布局） ----
+	mkdir -p $(WORKINGDIR)/moltenvk-stub/MoltenVK/include/MoltenVK
+	cp $(SOURCEDIR)/Natives/external/mesa/MoltenVK/*.h $(WORKINGDIR)/moltenvk-stub/MoltenVK/include/MoltenVK/
+	# ---- 2. meson setup（osmesa + zink,softpipe；llvm off；vulkan drivers 空） ----
+	cd $(WORKINGDIR)/zink26-src/mesa-$(ZINK26_MESA_VERSION) && $(ZINK26_ENV_CLEAN) meson setup $(WORKINGDIR)/zink26-build \
+		--cross-file $(WORKINGDIR)/zink26-cross.txt \
+		--native-file $(WORKINGDIR)/zink26-native.txt \
+		-Dbuildtype=release \
+		-Dosmesa=true \
+		-Dgallium-drivers=zink,softpipe \
+		-Dllvm=disabled \
+		-Dglx=disabled -Degl=disabled -Dgbm=disabled \
+		-Dplatforms=[] \
+		-Dvulkan-drivers=[] \
+		-Dmoltenvk-dir=$(WORKINGDIR)/moltenvk-stub \
+		-Dbuild-tests=false \
+		-Dzstd=disabled \
+		-Dtools=[] || exit 1
+	# r7 实锚：meson 1.12 target 名不吃 subdir 路径——全量 ninja（llvm off + glx/egl/gbm/vulkan-drivers 空面，多余目标为零）
+	ninja -C $(WORKINGDIR)/zink26-build || exit 1
+	# ---- 3. 产物改名 libOSMesa26.dylib（插件侧独立文件名——Frameworks 恒居首，\
+	#   同名件会被随包内置 libOSMesa.8.dylib 遮蔽；libOSMesa 前缀命中 zink 分支） ----
+	test -f $(WORKINGDIR)/zink26-build/src/gallium/targets/osmesa/libOSMesa.8.dylib || { echo 'ERROR: libOSMesa.8.dylib (zink26) missing'; exit 1; }
+	cp $(WORKINGDIR)/zink26-build/src/gallium/targets/osmesa/libOSMesa.8.dylib $(WORKINGDIR)/libOSMesa26.dylib
+	install_name_tool -id @rpath/libOSMesa26.dylib $(WORKINGDIR)/libOSMesa26.dylib || exit 1
+	echo '[Amethyst v$(VERSION)] dep_zink26 - end'
+
 dep_angle_freeze:
 	echo '[Amethyst v$(VERSION)] dep_angle_freeze - start'
 	# Task 57 (hua-mian-fen-lie gen-zhi): 8-byte machine-code patch -- ANGLE Metal
@@ -956,7 +1046,7 @@ payload: native dep_mg java jre assets dep_shader_shims dep_openal_shim dep_mith
 		echo '[Prisma v$(VERSION)] payload - strip not found, Task294 strip skipped'; \
 	fi
 		cp -R $(SOURCEDIR)/JavaApp/libs/others/* $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
-	cp $(SOURCEDIR)/JavaApp/build/launcher.jar $(SOURCEDIR)/JavaApp/build/patchjna_agent.jar $(SOURCEDIR)/JavaApp/build/patchsvc.jar $(SOURCEDIR)/JavaApp/build/mojang-stubs.jar $(SOURCEDIR)/JavaApp/build/showdown_agent.jar $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
+	cp $(SOURCEDIR)/JavaApp/build/launcher.jar $(SOURCEDIR)/JavaApp/build/patchjna_agent.jar $(SOURCEDIR)/JavaApp/build/patchsvc.jar $(SOURCEDIR)/JavaApp/build/mojang-stubs.jar $(SOURCEDIR)/JavaApp/build/showdown_agent.jar $(SOURCEDIR)/JavaApp/build/irisbridge_agent.jar $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
 	# LWJGL 以双版本 jar 发布，由启动器按 MC 版本在运行时选择其一（26.x+ -> 341，其余 -> 333）。
 	# 必须放进各自的 libs/lwjgl-<ver>/ 子目录：若平铺进 libs/，会被 classpath 中的 libs/*
 	# 一并加载，使 3.3.3 与 3.4.1 的同名类同时进入 classpath 造成冲突。lwjgl.jar 是占位
@@ -1056,9 +1146,9 @@ deploy:
 		else \
 			$(call METHOD_PACKAGE); \
 			if [ '$(SLIMMED_ONLY)' = '0' ]; then \
-				open $(OUTPUTDIR)/com.prisma-devs.prisma-$(VERSION)-$(PLATFORM_NAME).ipa; \
+				open $(OUTPUTDIR)/com.prisma-devs.prisma2-$(VERSION)-$(PLATFORM_NAME).ipa; \
 			else \
-				open $(OUTPUTDIR)/com.prisma-devs.prisma.slimmed-$(VERSION)-$(PLATFORM_NAME).ipa; \
+				open $(OUTPUTDIR)/com.prisma-devs.prisma2.slimmed-$(VERSION)-$(PLATFORM_NAME).ipa; \
 			fi; \
 		fi; \
 	else \
@@ -1069,7 +1159,7 @@ deploy:
 package: payload
 	echo '[Amethyst v$(VERSION)] package - start'
 	if [ '$(TEAMID)' != '-1' ] && [ '$(SIGNING_TEAMID)' != '-1' ] && [ -f '$(PROVISIONING)' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
-		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).com.prisma-devs.prisma</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n	<key>com.apple.developer.kernel.extended-virtual-addressing</key>\n	<true/>\n	<key>com.apple.developer.kernel.increased-memory-limit</key>\n	<true/>\n</dict>\n</plist>' > entitlements.codesign.xml; \
+		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).com.prisma-devs.prisma2</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n	<key>com.apple.developer.kernel.extended-virtual-addressing</key>\n	<true/>\n	<key>com.apple.developer.kernel.increased-memory-limit</key>\n	<true/>\n</dict>\n</plist>' > entitlements.codesign.xml; \
 		$(MAKE) codesign; \
 		rm -rf entitlements.codesign.xml; \
 	else \

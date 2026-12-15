@@ -45,7 +45,15 @@ static atomic_uint _pojavFpsCounter = 0;
 
 // 阶段13：首帧渲染检测标志（参照 FCL 的 game_ready 回调）
 // pojavSwapBuffers() 首次调用时置为 YES 并发送通知，SurfaceViewController 据此移除启动遮罩
-static BOOL s_firstFrameRendered = NO;
+// ★Task494（P3-d）：改 _Atomic BOOL（C11，本 TU 已链 stdatomic.h——同文件
+//   _pojavFpsCounter 即 atomic_uint 判例）。病历：原 static BOOL 非原子，
+//   三处写者（pojavIncrementFpsCounter 的 displayLink 线程 /
+//   pojavNotifyFirstFrameIfPending 的 Metal nextDrawable 线程 /
+//   pojavSwapBuffers 的 GL 渲染线程，原写形 `s_firstFrameRendered = YES;`）
+//   对同一 BOOL 做 check-then-set，数据竞态 = 遮罩移除通知重发/首帧门控
+//   （Task 39 present 门控）漏判面。改为 atomic_load/atomic_store 显式
+//   原子操作，通知/日志/一次性去重语义不变。
+static _Atomic BOOL s_firstFrameRendered = NO;
 
 unsigned int pojavGetAndResetFps() {
     return atomic_exchange(&_pojavFpsCounter, 0);
@@ -60,9 +68,9 @@ unsigned int pojavGetAndResetFps() {
 void pojavIncrementFpsCounter() {
     atomic_fetch_add(&_pojavFpsCounter, 1);
 
-    // 首帧渲染检测（与 pojavSwapBuffers 中的逻辑一致）
-    if (!s_firstFrameRendered) {
-        s_firstFrameRendered = YES;
+    // 首帧渲染检测（与 pojavSwapBuffers 中的逻辑一致）★Task494 P3-d 原子化
+    if (!atomic_load(&s_firstFrameRendered)) {
+        atomic_store(&s_firstFrameRendered, YES);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:@"PojavFirstFrameRendered" object:nil];
             NSLog(@"[egl_bridge] First frame rendered (Vulkan displayLink path), game is ready");
@@ -82,8 +90,8 @@ void pojavIncrementFpsCounter() {
 /// 首帧（= Mojang 画面首帧）即发通知揭遮罩；GL 会话 pojavSwapBuffers 先到
 /// 先占，行为不变。
 void pojavNotifyFirstFrameIfPending() {
-    if (!s_firstFrameRendered) {
-        s_firstFrameRendered = YES;
+    if (!atomic_load(&s_firstFrameRendered)) {   // ★Task494 P3-d 原子化
+        atomic_store(&s_firstFrameRendered, YES);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:@"PojavFirstFrameRendered" object:nil];
             NSLog(@"[egl_bridge] Task478 first frame rendered (Metal surface nextDrawable path), game is ready");
@@ -591,6 +599,45 @@ static int pojavInitOpenGLInternal(BOOL setLwjglProperty) {
     } else if ([renderer hasPrefix:@"libOSMesa"]) {
         setenv("GALLIUM_DRIVER","zink",1);
         set_osm_bridge_tbl();
+        // ★Task493（重制版报告 P0-1）：OSMesa 插件装载失败不再放行空函数指针
+        // 表（Release NDEBUG 下 assert 编译为空的判例）。osm_init 现对 dlopen /
+        // 核心 dlsym 落空显式失败；此处按 Task219 VirGL 判例优雅回落内置
+        // MobileGL（版本无关、恒随包），并重置 GL 桥表——后续 LWJGL libname
+        // 与预加载都按回落后的 renderer 走（下方消费同一变量，会话一致）。
+        {
+            extern void set_gl_bridge_tbl(void);
+            if (br_init != NULL && !br_init()) {
+                NSLog(@"[egl_bridge] Task493 OSMesa plugin load FAILED -- diverting renderer to MobileGL (crash prevention, Task219 precedent)");
+                setenv("AMETHYST_RENDERER", RENDERER_NAME_MOBILEGL, 1);
+                setenv("MOBILEGL_BACKEND_TYPE", "DirectVulkan", 1);
+                renderer = @ RENDERER_NAME_MOBILEGL;   // pojavCreateContext 后续日志口径一致
+                set_gl_bridge_tbl();
+                // 主线程弹一次性说明（不阻塞游戏线程；游戏照常启动）。
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIAlertController *ame493_alert = [UIAlertController
+                        alertControllerWithTitle:localize(@"ame493.osmesa.fallback.title", nil)
+                                         message:localize(@"ame493.osmesa.fallback.body", nil)
+                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [ame493_alert addAction:[UIAlertAction actionWithTitle:localize(@"OK", @"好的")
+                                                                      style:UIAlertActionStyleDefault
+                                                                    handler:nil]];
+                    UIViewController *ame493_top = nil;
+                    for (UIScene *ame493_scene in UIApplication.sharedApplication.connectedScenes) {
+                        if ([ame493_scene isKindOfClass:[UIWindowScene class]]) {
+                            UIViewController *ame493_root = ((UIWindowScene *)ame493_scene).keyWindow.rootViewController;
+                            while (ame493_root.presentedViewController != nil) {
+                                ame493_root = ame493_root.presentedViewController;
+                            }
+                            ame493_top = ame493_root;
+                            break;
+                        }
+                    }
+                    if (ame493_top != nil) {
+                        [ame493_top presentViewController:ame493_alert animated:YES completion:nil];
+                    }
+                });
+            }
+        }
     } else if ([renderer isEqualToString:@ RENDERER_NAME_VULKAN]) {
         // 关键修复（MoltenVK + OpenGL 黑屏 + 图形 API 切换无效）：
         //
@@ -844,7 +891,7 @@ void pojavSwapBuffers() {
     // Task 39：首帧呈现门控 —— 在 shaderc 编译风暴静止前，不进行首次
     // eglSwapBuffers/遮罩移除（被门控的帧直接丢弃，遮罩仍在上屏，MC 渲染
     // 线程继续跑）。详见 ame_eb_first_present_gate_allows 的取证注释。
-    if (!s_firstFrameRendered && !ame_eb_first_present_gate_allows()) {
+    if (!atomic_load(&s_firstFrameRendered) && !ame_eb_first_present_gate_allows()) {   // ★Task494 P3-d
         return;
     }
 
@@ -855,8 +902,8 @@ void pojavSwapBuffers() {
     // 首次调用 pojavSwapBuffers 表示游戏已渲染第一帧，发送通知移除启动遮罩
     // Task 32 澄清：此处在 eglSwapBuffers 之前触发，只能证明"首次 swap 尝试"，
     // 真实上屏确认看 gl_bridge.m 的 "[RenderDiag] first eglSwapBuffers OK"。
-    if (!s_firstFrameRendered) {
-        s_firstFrameRendered = YES;
+    if (!atomic_load(&s_firstFrameRendered)) {   // ★Task494 P3-d 原子化
+        atomic_store(&s_firstFrameRendered, YES);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:@"PojavFirstFrameRendered" object:nil];
             NSLog(@"[egl_bridge] First swap attempted, removing launch overlay (present confirmation: [RenderDiag] first eglSwapBuffers OK)");

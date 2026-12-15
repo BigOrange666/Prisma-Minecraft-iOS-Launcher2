@@ -5880,3 +5880,608 @@ Stage Summary:
 - 三雷家族判例：Task484 大改删类跨 configure/compile 两级三梯队逐层暴露（本地门禁只查括号/符号在场，无 ObjC 全量编译器，唯 CI 才能验，同 Task480-r1 家族第 4 例）；r3 起新增前置审计脚本（scripts/task484r3_audit.py：被删类零 import 残留 + 改动面 self-选择器↔本类实现对账）推送前必跑
 - 产物 4 件（/home/z/my-project/download/task484_dl）：ipa 239,429,480B / tipa 239,429,868B / dSYM / preview；构建 = 4eaa52240e99（Task484+r1/r2/r3 全量）
 - 已知非阻塞残留（下轮功能性收口）：AiAgent.m:268 / AiSettings.m 提示词字符串仍指引 AI 调用已退役的 list_instances 工具（纯文案运行期漂移，非崩溃项）；list_game_versions 保形面正常
+
+## Task485 MobileGL glslang 崩溃守卫（双 hs_err 逐字节同签名定谳 + 自动降级梯：async OFF → DirectGLES 降档 → 穷尽劝换）
+
+- 崩溃定谳（用户上传 hs_err_pid15831 / hs_err_pid15874 / fatal_trace.txt / 两轮 latestlog，iPad Air M4 iPadOS 27.0.1）：FO/Fabric（modrinth_779D，4eaa522 Task484-r3 包）与 fp/NeoForge（modrinth_06DC）两实例 **逐字节同签名**——`libMobileGL.dylib GIT@8df5508` `glslang::GlslangToSpv+0x1e640` 空指针（SIGSEGV SEGV_ACCERR si_addr=0x0，pc 指令 `ldr x8,[x0]` 且 x0=0），均死于 GL 上下文创建后**首批着色器翻译**、均为 `MOBILEGL_ASYNC_SHADER_COMPILE=1` 的 asio 编译工作线程（栈底 asio_detail_posix_thread_function）、DirectVulkan 档 GL4.0 路线、JVM 启动 ~5s；fatal_trace 00:17:37 前科合计三连 = **100% 必现，与实例/mod/单根迁移零关**（两轮 latestlog Task481/484 单根锚全绿 + 零 instances 路径 + 库修复/完整性全过 = 启动链健康的同轮反证）。glslang 在 vendored 预编译 dylib 内不可修（Task469 换装 8df5508 二进制）→ 启动器侧自动降级梯。
+- 守卫设计（JavaLauncher.m ame485_* 四函数，证据/marker 梯）：证据 = POJAV_HOME/hs_err_pid*.log（JVM -XX:ErrorFile 落盘，Problematic frame 首段即 GlslangToSpv，头 64KB 读）+ ame273_crash_report.txt，取 mtime 最新签名者；marker = POJAV_HOME/.ame485_glslang_guard.plist（stage/file/decidedAt，幂等 commit stage+file 同则零写，删文件手动复位）。stage1 证据初见 → `MOBILEGL_ASYNC_SHADER_COMPILE=0`（编译线程池关、翻译回主线程——线程本地 glslang 状态竞态即被结构性排除）；stage2 复发（newer-than-decidedAt 新签名文件）→ `MOBILEGL_BACKEND_TYPE` 降档 **DirectGLES**（dylib strings 实锚消费点 + "Config: Active backend type set to DirectGLES"；Espryt/MetalANGLE GL->GLES 路线结构性绕开 glslang->SPIRV->Vulkan 全链；既有 Task156 drawelements multidraw 守卫随档自动在场）；stage3 再复发 → 穷尽保形（留 DirectGLES）+ 日志劝换 Metal(Metallum)/升 dylib。求值决策置于 BACKEND_TYPE setenv 之前（dylib constructor dlopen 时读）；用户显式偏好恒胜出（mobilegl.async_shader_compile 非空 / mobileglues.mobilegl_backend==2 先解析）；DirectVulkan 档不读 MG config.json（Task153 strings 实证）故 GL33 面不入梯。
+- 门禁（69→71）：新 task485_selfcheck（A1-A6 守卫六面：求值/签名/64KB 头读/marker 三键/幂等 commit/证据扫描/async 强制+偏好胜出/DirectGLES 降档/stage3 穷尽/落盘时机+零越界；B1-B3 回归红线 Task469/156/470/484/GLES 派生保形；C1-C2 BuildTag+括号平衡；--selftest 11 探针反向全红 exit 0 惯例）+ 电池登记 + 代际 sweep 20 门（BuildTag Task484·2026-11-29 → Task485·2026-11-30，全量字面+前缀族）；本地电池 **71/71 ALL GREEN**（深克隆后 ame365 pickaxe 门环境性红一并消除）。
+- 装机复验锚点（BuildTag = Task485 · 2026-11-30）：①首启必现 `[JavaLauncher] Task485: glslang crash guard stage 1 active ... evidence=hs_err_pid15874.log`（读旧 hs_err 证据）+ `[JavaLauncher] Task485: mobilegl.async_shader_compile unset -> forced OFF ...` + marker commit 行；②`Task469` 行 **async=0**；③若 async=0 根治（线程竞态派）：游戏过 ~5s 关口进主菜单，后续启动 stage1 线静默保形；④若仍崩（shader 内容派）：新 hs_err 出现 → 次启 `[JavaLauncher] Task485: ... backend tier forced DirectGLES (stage 2 ...)` + `MobileGL renderer active: backend=DirectGLES`（Espryt 档；方块渲染异常时 Task156 drawelements 行应同时在场）；⑤stage3 行在场 = 守卫穷尽，手切 Metal 渲染器或等 dylib 升级；⑥复位 = 删 POJAV_HOME/.ame485_glslang_guard.plist（日志行内含指引）。
+
+## Task487 MobileGlues 修复代（装机五连定谳 convertSwizzle 空对象虚调用 + 二进制四字节补丁 vendored/1.0.1 插件包同落 + 守卫代际归属 generation reset；用户钦定「我就是要 MobileGlues」收官）
+
+- 日期：2026-12-05　构建：本提交（BuildTag = Task487 · 2026-12-05）
+- 定谳闭环（hs_err_pid23916 逐字节 + capstone 反汇编实锚）：崩点 = libMobileGL.dylib+0x52c8c0（dladdr 归因 GlslangToSpv@0x50e280+0x1e640，真实函数 = 匿名命名空间 TGlslangToSpvTraverser::convertSwizzle@0x52c8a0+0x20，hs_err 符号归因偏移实为「库基址+符号地址」双段叠加）；故障指令序 ldr x8,[x0]; ldr x8,[x8,#0x1a0]; blr x8 = 对 null TIntermAggregate 引用做 getSequence() 虚调用（虚表 +0x1a0 槽位，GCC vtable dump 对账）；上游根因 = glslang GlslangToSpv.cpp:2431（visitBinary EOpVectorSwizzle）等三处 convertSwizzle 调用点（0x518bd0 visitUnary / 0x53099c createInvertedSwizzle）对 getRight()->getAsAggregate() 零判空直接解引用；触发面 = 首次 MakeCurrent 设备创建期 VulkanRenderer::InitializeBlitResources 内部 blit 程序链接（Java 链 Minecraft.<init>→GlBackend.createDevice→SDL_GL_MakeCurrent，Render thread 主线程）——Task485 守卫 stage1（async OFF）/stage2（DirectGLES 降档）两档全败的真因：blit 资源初始化两档都要跑，同一份内部 GLSL 必过 glslang；线程/档位双换崩点不动 = 无条件路径固定空指针
+- 修复本体（size-preserving 四字节补丁，0x52c8bc mov x19,x1 AA0103F3 → cbz x0,+0x104 B4000820 到 0x52c9c0 干净 epilogue）：convertSwizzle 入口空判，null swizzle 节点软降级为下游编译/链接失败而非进程段错误；单一入口守卫覆盖全部三个调用点；vendored Natives/resources/Frameworks/libMobileGL.dylib 与 renderer-repo/plugin-repo 双仓 1.0.1 插件包同落补丁（sha fd907f65… → 2849008007723cfb…，16447088B 不变，字符串面零变化 GIT@8df5508 原样在场）
+- 启动器侧配套（守卫代际归属）：ame487_activeMobileGlDylibShaPrefix helper（影子协议 Ame429RendererServiceShadow 之后安插——消费点 init_loadMobileGluesConfig 先于原定义位置判例同款；插件 resolvedDylibPath ①优先 / bundle Frameworks ②回退与 egl_bridge dlopen 同源 + CC_SHA256 前 16 hex）；Task485 守卫 eval/commit 收 activeDylibSha 参数，marker 增加 dylibSha 字段；generation reset = marker 代归属 ≠ 当前装载代（旧代 Task485 marker 无 dylibSha 字段同判）→ 删 marker 复位 + [JavaLauncher] Task487 日志锚——hs_err 文本无 sha（补丁 size-preserving 符号地址不变，代际不可从文本区分），归属只能由 marker 携带；不 reset 则旧 stage 残留永远压着修复代 DirectVulkan 档 = 用户装了修复版 MobileGlues 却回不到全功能档
+- 插件包换代：1.0.1 双仓重打（zip 4827370B sha256 aae19397…，index 实测回填——上窗口 69c95bee 为历史轮产物指纹不沿用）；manifest description 收录补丁语义链；1.0.0 双仓退役；PROVENANCE.md 补 Task487 二进制补丁代（崩点/根因/补丁/装机锚点全链）
+- 门禁（73→75）：新 task487_selfcheck（A1-A5 补丁产物面：vendored sha+尺寸/崩点指令字对账 cbz 在场+旧 mov 消+非空路径 ldr 原样/双仓插件包+包内 dylib sha 对账+1.0.0 退役/双 index 实测对账/manifest 语义；B1-B6 守卫代际面：eval/commit sha 签名/generation reset 判定块/sha helper 装载源序/apply 调用点接线/marker dylibSha 字段/Task485 三级梯保形；C1-C4 重锚+代际；selftest 15/15 反向咬人）；全量电池复跑 26 红三根因适配 → 75/75 ALL GREEN：①历代门 BuildTag 代际锚顺延（task487_anchor_sweep.py 留档重放：18+3 门 40 处，含 476/477/478 前缀形态漏网三处——grep 门面清单时「Task48x · 2026」行内日期断行形态漏检，教训：换代 sweep 必须扫「ame415_buildTag = @"Task」前缀形态而非含日期全串）②zip 载体 1.0.0→1.0.1（task470 R4/task476 V3/task479 C2）③task485 A6 守卫调用行字面量随签名换代 + task476 V1 plugin-repo index updated 日期锚 + task476 S3 selftest 翻代际负样本源随代走
+- 事故二件：①工作克隆跨会话失窃——上窗口 /home/z/my-project/repo-prisma2 整目录沙盒回收期消失（含全部 Task487 未提交修改：启动器侧 helper/reset/插件包/PROVENANCE/门禁/电池登记），本窗口从 /tmp 幸存克隆（HEAD 60693949 = Task486 已推 main）+ 幸存脚本三件（patch_dylib/build_plugin_zip/update_indexes）+ 幸存补丁件（libMobileGL.dylib.patched，cbz 字在位验证后直装）全量重建，cp -a 半程截断（185MB .git 只搬 2.4MB + 根文件静默缺席 13789 项假 D）换 tar 管道原子复制根治；②上窗口 update_indexes 的 NEW_SHA 硬编码历史轮 zip 指纹——zip 时间戳头每轮重打必变，改为实测回填后重放安全
+- 装机验证锚点（BuildTag = Task487 · 2026-12-05）：①存量 stage 残留设备首启必现 `[JavaLauncher] Task487: glslang guard generation reset -- marker dylibSha=(pre-487 marker, no sha) vs active=2849008007723cfb, old evidence cleared`（旧梯一轮复位）②渲染器仓库页重装/更新 MobileGlues 1.0.1（sha ✓ 行对账 aae19397…）③MobileGlues DirectVulkan 档进世界：首次 MakeCurrent 设备创建不再段错误（blit 程序链接软降级路径零崩）④若修复代真出新崩，Task485 三级梯照常逐级生效（marker 带 dylibSha 归属，新代证据重新起梯）
+
+## Task488 名称纠错（用户钦定「MobileGL 和 MobileGlues 是不一样的渲染器」：显示名面 56 文件 1256 处纠回 MobileGL + 插件包改名换代 mobilegl-dev 1.0.2 + 渲染器本体不内置走插件下载确认）
+
+- 日期：2026-12-05　构建：本提交（BuildTag = Task488 · 2026-12-05）
+- 名称考古（用户钦定收官）：项目历史上真有两个渲染器——MobileGlues（MobileGlues-cpp，libmobileglues.dylib 5.1.0，FSR1 内置，Task78-83 时代消费面，SurfaceViewController 判例注释在档）≠ MobileGL（MobileGL-Dev/MobileGL 上游，Witch fork Ynnyny/MobileGL-fix GIT@8df5508，Task469 换装的现 vendored libMobileGL.dylib）。Task475 插件包化时把 MobileGL 本体顶上 MobileGlues 名字（manifest rendererName / 双 index / i18n 值面）= 张冠李戴，本轮全量纠回
+- 显示名面纠错（scripts/task488_name_sweep.py 留档重放，大小写敏感零误伤）：54 张 Localizable.strings 值面 1248 处 + ZL2SettingPages.m 依赖表显示名数组 6 处 + PLCrashView.m 崩溃建议 localize 默认值 2 处 = 56 文件 1256 处 MobileGlues → MobileGL；键名面（preference.section.mobileglues / ame428.dep.mobileglues）/ 内部驱动键（kPL429DriverMobileGlues=mobileglues）/ 偏好键（mobileglues.fsr1_setting / mobileglues.mobilegl_backend）/ 历史判例注释零动 = 行为零变化（用户设置与驱动白名单全保形）
+- 插件包改名换代（mobileglues-dev 1.0.1 → mobilegl-dev 1.0.2）：manifest id/name/rendererName(MobileGL (iOS))/description 全量 MobileGL 化（description 收录 Task487 补丁语义链 + Task488 纠错考古）；渲染器本体不内置 = 需要走「渲染器仓库」页在线下载（Task475 架构延续，用户钦定确认）；**确定性构建判例**：writestr 默认时间戳头每仓落盘 sha 必漂（本轮双仓首打 sha 分叉 d56523d2/bf14650e 实锚），改固定 date_time + 同一 payload 双写 = 双仓字节级一致（1c6b8a69…）；旧 mobileglues-dev 1.0.0/1.0.1 四件全退役
+- 门禁（75→77）：新 task488_selfcheck（A1-A3 显示名面：54 表零残留+键名零误伤+崩溃建议；B1-B3 载体：双仓+包内 dylib 补丁代指纹+旧代退役/双 index id-name-version-size-sha 实测对账/manifest 驱动键保形；C1-C4 内部键保形+代际；selftest 10/10 反向咬人）；全量电池 8 红四根因适配 → 77/77 ALL GREEN：①sweep 前缀对补 487→488（475/476/478 的 `@"Task487 · ` 形态漏网）②ame468 S6 折叠面摘除 ZL2SettingPages.m（名称纠错合法触碰判例，结构执法由 task476 T/U 线兜底）+ BuildTag 锚顺延 + sweep FILES 补 ame468 ③task487 A5 zip 路径漏改 + C3 负锚被 sweep 级联误换（486→487、487→488 两对同行先后生效 = 正负锚双双 488 恒假判例——教训：sweep 多代对按序重放时必须排查「正锚与负锚同行」形态）④task476 V1 id 断言 + S3 翻代际负样本源随代走
+- 事故一件：打包脚本 description 首段误加逗号（相邻字面量隐式拼接变元组 → json.dumps 产数组 → 门 A5 'Task487' in desc 元素级判定恒假）——修为单字符串后重打；同窗口两判例（确定性构建/隐式拼接脆性）均以门锚收口
+- 装机验证锚点（BuildTag = Task488 · 2026-12-05）：①渲染器仓库页见「MobileGL（iOS 适配档）」1.0.2（sha ✓ 对账 1c6b8a69…），旧 MobileGlues 档若在（1.0.0 崩溃代）卸载即可②设置→渲染器依赖说明与崩溃建议文案均显示 MobileGL③渲染器选择档位显示 MobileGL (iOS)，驱动行为与 1.0.1 完全一致（内部键零动）④MobileGL DirectVulkan 档进世界 = Task487 补丁路径零崩（守卫 generation reset 一轮复位旧 stage 残留）
+
+## Task489 渲染器双包换代（用户钦定「是的要打包 mobileglues」真 MobileGlues 上架 2.0.22 + 版本体系两分钦定：mobilegl=dev26xxxx 每次重打随日期 / mobileglues=2.0.x；mobilegl 1.0.2→dev261205 dylib 字节零动）
+
+- 日期：2026-12-05　构建：本提交（BuildTag = Task489 · 2026-12-05）
+- 用户钦定链（本轮全部需求源）：①「是的要打包 mobilegluse」——真·MobileGlues 渲染器以插件包上架渲染器仓库（Task475「渲染器本体不内置 = 在线下载」架构延续，官方渲染器档 1→2）；②「每次要改一下」——版本号随每次重打换代入钦定规则；③「modilegl 后面版本号通常是 dev26xxxx」——MobileGL 包版本体系 = dev+YYMMDD（2026 年实例即 dev26xxxx 形态，1.0.2 → dev261205 = 2026-12-05 打包代）；④「modilegluse 我之前修改适配 26.3 的版本是 2.0.18」——MobileGlues 版本体系 = 2.0.x，2.0.18 = 用户 26.3 适配代（version.h REVISION 18 = 「upstream 2.0.0-release sync + FSR1 compatibility audit」代，其 addendum 纪 = Amethyst Task190-213 渲染器修复纪，26.x 透明管线硬化自 REVISION 9 起随装随修）
+- 版本考古（2.0.22 实锚链）：vendored MobileGlues-cpp 源码树 version.h REVISION 22（MAJOR 2 MINOR 0 PATCH 0，Task218 身份缓存代际 / Task216-217 bundle id 重编 / Task222 上游 sync 全在 addendum 纪）；Makefile dep_mg 每 CI 源码构建 libmobileglues.dylib 入包（本沙箱 Task483 轮 CI 实锚产物：arm64 Mach-O 4142128B sha256 8e782710…，trollstore 同轮件同尺寸异签 = 同码重签非异构）；dylib 内 "[MG] 2.0.16 own-image resolution" 等字面量 = 修复落代标注非构建版本（glx/lookup.cpp 源级实锚），真构建版本 = MAJOR.MINOR.REVISION 运行时组装（Graphics Drivers 行）→ 2.0.22；2.0.8（REVISION 8）起自带 glslang 发射侧 swizzle 空判 = Task487 同族 convertSwizzle 空指针崩溃自带免疫，装机五连同签名在本体不可能复发
+- 打包器（scripts/task489_renderer_pack.py 留档重放）：确定性 zip 判例延续（Task488——ZipInfo.date_time 固定 (2026,12,5,0,0,0) 防 writestr 默认时间戳头每仓落盘 sha 必漂），同 payload 双写 renderer-repo / plugin-repo 字节级一致；mobileglues-2.0.22.zip（1492651B sha ce10e405… = manifest + libmobileglues.dylib 两件，driver.json 不随包 = MG config 纯透传经典语义 init_loadMobileGluesConfig 零覆盖层）+ mobilegl-dev-dev261205.zip（4827537B sha e4b93b95… = manifest + driver.json + dylib 三件，dylib 从 1.0.2 包原字节提取 = Task487 补丁代 28490080… 16447088B 零动）；旧 mobilegl-dev-1.0.2.zip 双仓退役；双 index renderers[] 同步（mobilegl 条目指纹实测回填 + version=dev261205 + mobileglues 条目追加；renderers[0] 恒 mobilegl-dev = task476 V1/task488 B2 [0] 断言保形；updated=2026-12-05）
+- 装载/注册语义零代码改动实锚：插件会话 AMETHYST_RENDERER ← manifest dylib 文件名（JavaLauncher :3810 renderer = ame429_dylib.lastPathComponent）→ libmobileglues.dylib = RENDERER_NAME_MOBILEGLUES（utils.h :57）→ egl_bridge :445 经典 MobileGlues 分支（v6.0.0 时代「RENDERER is set to libmobileglues.dylib」已验证用户路径）+ driverType=mobileglues → init_loadMobileGluesConfig usesMobileGlues MG config 写盘链（FSR1/分辨率/backend 全量偏好生效）；id=mobileglues 新键刻意避开退役 mobileglues-dev——旧档已装用户的实例选择键失效回 auto（Task138 式守卫）而非同键内容置换，杜绝「选的 MobileGL 突然变真 MobileGlues」惊变
+- 门禁（77→79）：新 task489_selfcheck（A1-A3 mobileglues 载体：双仓字节一致+manifest 五字段+dylib Task483 CI 锚代 sha/尺寸/Mach-O 魔数+driver.json 不随包/双 index 实测对账；B1-B3 版本体系：dev261205 双仓+补丁代指纹+1.0.2 退役/正则四面 mobilegl ^dev\d{6}$ · mobileglues ^2\.0\.\d+$ 钦定规则入门执法/manifest 保形+Task487 语义在场；C1-C4 注册装载代际：id 白名单静态复算/装载链透传双锚/双仓 renderers 对账/BuildTag 进代）+ selftest 10/10 反向咬人；task489_anchor_sweep.py 留档重放（BuildTag 代际锚 24 门 Task488→Task489 全形+前缀形态、渲染器包字面量 6 门 1.0.2→dev261205——task476 S3 翻代负样本 mutation 锚随代走 488→489 补扫）；全量电池 79/79 ALL GREEN
+- 事故二件：①B2 正则首稿 ^dev26\d{6}$ 多约束一位（dev+8 位 ≠ 实例 dev261205 九位）——钦定形态重读 = dev26 是 2026 年份前缀、变化面 YYMMDD 共 6 位，修 ^dev\d{6}$（2027 年实例 dev27xxxx 同式合法）；②task476 S3 selftest 翻代 mutation 锚 'Task488 · ' 随轮次翻代遗漏（anchor sweep 全形对只覆盖 in/not-in 断言，replace() mutation 锚形态漏网）——电池 task476_self 红实锚后补扫
+- 装机验证锚点（BuildTag = Task489 · 2026-12-05）：①渲染器仓库页双档在场：「MobileGL（iOS 适配档）dev261205」（sha ✓ 对账 e4b93b95…）+「MobileGlues（iOS 适配档）2.0.22」（sha ✓ 对账 ce10e405…）；②安装 mobileglues 档 → 设置→渲染器见「MobileGlues (iOS)」徽标档位 → 选择启动 → 日志 [Ame429] renderer plugin active: id=mobileglues + [JavaLauncher] MobileGlues renderer detected, config will take effect + [egl_bridge] Task475 renderer plugin dylib preload ok；③MobileGlues 会话 FSR1/分辨率/backend 偏好全量生效（config.json 链）+ 运行时 Graphics Drivers 行报 MobileGlues 2.0.22；④mobilegl 档已装用户升级 = 装新包 dev261205 同 id 覆盖（enabled 态保留），dylib 字节零动 = Task487 修复代不回退
+
+## Task490 渲染器通道收敛（用户钦定「我就要内置 modilegl。插件只有 modilegluse」终局：MobileGL 只内置 / 插件仓只有 MobileGlues + 三代历史包退役集）
+
+- 日期：2026-12-05　构建：本提交（BuildTag = Task490 · 2026-12-05）
+- 用户钦定链：Task488「MobileGL 和 MobileGlues 是不一样的渲染器」→ Task489「是的要打包 mobilegluse」（真 MobileGlues 2.0.22 上架）→ 本轮「好乱呀。我就要内置 modilegl。插件只有 modilegluse」——双通道收敛终局：MobileGL 唯一渠道 = 内置随包件（Natives/resources/Frameworks/libMobileGL.dylib，Task487 补丁代 28490080… 16447088B 字节零动，Task479 回植语义延续），渲染器仓库/插件仓库 renderers[] 收敛为 [mobileglues] 单条目，mobilegl-dev 插件包（dev261205）双仓退役摘除（历史 mobileglues-dev 1.0.0/1.0.1、mobilegl-dev-1.0.2 各代 glob 防复活清仓）；用户装机误读「你干嘛删除」已澄清（退役 = 仓库条目换代非本体删除，本轮钦定后正式收敛为单渠道）
+- App 层退役集（显示与实际同刻退役 = Task140「显示与实际互扮」病历同型预防）：PLRendererPluginService kPL490RetiredRendererIds 三代历史包 id（mobileglues-demo 演示代 / mobileglues-dev 错名代 / mobilegl-dev 纠名代——内容均为同一 MobileGL 本体）+ isRetiredRendererPluginId 判定 + rendererChoiceOverrides 过滤（渲染器列表不再出现错名/重复档）+ PLRendererPluginService.h 契约声明；LauncherPreferences ame_effective_renderer 显式键路径 Task490 块（Ame490RendererRetireShadow 影子协议软链 + Task138 守卫同款回落 auto → JavaLauncher 版本感知候选链 → 内置 libMobileGL.dylib 同一二进制行为等价 + 一次性提示 preference.warning.renderer_retired_plugin 54 表 l10n + 日志锚 `[Prisma] Task490: renderer '…' is a retired MobileGL plugin generation`）；管理面保形 = availableRenderers 零过滤 + uninstallRendererPlugin 在场（已装退役包仍可见可卸载，文件零删除）
+- 打包器收敛：task489_renderer_pack 重写为 mobileglues 单包（manifest description 收录 Task490 语义 → zip 指纹换代 ce10e405…→b3b4d122… 1492716B 双仓字节级一致；退役载体 glob 清场 + driver.json 不随包执法；版本单一事实源 GLUES_VERSION）；版本体系钦定留档：MobileGlues = 2.0.x（26.3 适配代 2.0.18 血统）每次重打升位、MobileGL = dev26xxxx 仅未来若重出 MobileGL 插件包时启用（现行内置渠道版本随 BuildTag 代际）
+- 门禁 79→81：新 task490_selfcheck（A1-A3 双仓收敛载体/退役清仓 glob 零残留/vendored 唯一渠道指纹；B1-B5 退役代码面五锚——退役集三代 id+过滤行/头文件契约/解析链回落影子协议/管理面保形切片执法/l10n 54 表单次；C1-C4 版本 faces/钦定留档/代际/PROVENANCE；selftest 12/12 反向咬人）+ task490_anchor_sweep 留档重放（BuildTag 24 门全形+前缀+task476-S3 mutation 锚三形态顺延）；历代门翻转向：task489 B1-B3/C3（退役反锚+版本 mobileglues 面+vendored 指纹+单条目对账）、task488 B1-B3（双仓退役+index 收敛+退役集在位）、task487 A3-A5/C1（插件包退役+PROVENANCE 承载+ame468 vendored 载体唯一化）、ame468 S2/S10（反锚载体 = vendored 本体直读，zip 探针退役）、task470 R4（vendored 在场+包退役双锚）、task476 V1/V3（mobileglues 单条目+退役负锚）、task479 C2（通道收敛口径）、task435 S3（载体换代 = mobileglues CI 锚代 4142128B 精确指纹 + [MG] 2.0.16 修复落代字面量代际标记，替代旧 5MB 地板+GIT@8df5508）+ 电池 81/81 ALL GREEN
+- 装机锚点（BuildTag = Task490 · 2026-12-05）：①设置→渲染器列表 = auto/MobileGL（内置）/经典编入档 +（可选安装的）MobileGlues 插件档，无重复无错名档②渲染器仓库页/插件仓库渲染器区 = MobileGlues（iOS 适配档）2.0.22 单条目③存量选中 mobileglues-dev/mobilegl-dev 的设备升级后首启一次性提示 + 渲染实际为内置 MobileGL（同 Task487 补丁二进制，行为等价）④插件页历史包仍可见可卸载（文件零删除）
+
+## Task491 主页版本卡闪退根修 + 幽灵实例四路根修（装机 0x1034fbe70 unrecognized selector 实锚 + IMG_0840/0841「主页多出额外版本，版本列表看不到」双截图定谳）
+
+- 日期：2026-12-06　构建：本提交（BuildTag = Task491 · 2026-12-06）
+- 用户钦定链：①「rust无法停止。所以我启动不了。还有java版启动直接闪退」②跟进贴出崩溃栈 `[ZL2HomeViewController versionCardTapped]: unrecognized selector sent to instance 0x1034fbe70` + 双截图（主页 8 卡含两张「未选择版本」幽灵卡 / 版本页仅 26.3 一组三实体）——java 版「启动闪退」真身 = 主页版本卡点按即崩（Task400 退役 `versionCardTapped` 方法本体时，ZL2HomeViewController.m:1411 的 `addTarget:@selector(versionCardTapped)` 注册行幸存——注册幸存而实现已删 = 每点必崩 NSInvalidArgumentException，Task477 降型 cast 注释原样在场成为幸存证物）
+- 崩溃根修（A 线）：注册行摘除（Task400 语义维持 = 版本滚轮原地驻卡内拖拽即选择，卡体无点按动作，管理入口 = 卡尾齿轮钮 versionSettingsTapped/刷新钮不变）+ 同族防线 = task491_selfcheck A2 self-target selector 全量对账门（Natives/*.m 每个 self-target @selector 必须同类或项目内超类链可解析——超类链从 .h 解析 @interface X : Y 递归（switchChanged: 注册于 TouchController:157、实现在基类 PLPrefTableViewController:416 = 继承解析免误报判例）；注释剥离后执法（评论字面量不咬人）；performSelector 非自接收方/框架方法白名单单列；selftest P1/P8 正反两探针）
+- 幽灵实例根修（B 线四路）：主页网格 = PLProfiles 注册表全量直出（ame_rebuildData）、版本列表 = versions/ 实体扫描——注册表里的幽灵档（无实体/无版本）主页有卡版本列表恒不可见 = 用户观感「主页多出额外版本」。四路产档根修：①MRDT Task302 预登记归属指纹（ame491_registeredProfileVid 仅本任务登记时入账）+ 终态清理 ame491_cleanupOrphanRegistrationOnTerminalState（失败 finishDownloadWithErrorString:/取消 KVO 两终态挂点；版本 JSON 未落盘才清 + name==vid/lastVersionId==vid/type=custom/无他者引用四条归属指纹全中才清；JSON 已落盘半截版本保留 = 版本列表可见可恢复）②addons 页 ame_installVanilla 失败清理（ame491_vanillaProfileName/ame491_vanillaNamePreExisted 归属快照；失败仅清本轮登记档 + 选中回落 (Default)）③整合包畸形 index 守卫（minecraftVersion 空/解析不出 = Task491 中止导入 + cleanupAborted + code 5005，文案复用既有键 i18n_str_448 零新增硬编码 UI 串——旧实现走完流程落 lastVersionId=""/"-<hash>" 幽灵档）④PLProfiles 注册表卫生自愈 ame491_registryHygiene（updateCurrent 每次重载幂等收敛；R1 versionless = lastVersionId 空且非 (Default) 非选中——全产档路径成功时必写版本，空版本档唯一来历是残骸；R2 orphan-autoregistration = type=custom 且 name==lastVersionId（四路自动命名指纹，用户改名档 name≠vid 天然免疫）且版本实体 fileExists 不在且无他者引用；扫描根 ame428 同源，根空整条 R2 跳过漏判保形；每删一条 NSLog 装机可考 [PLProfiles] Task491: registry hygiene）——用户设备现存两张幽灵卡升级首启即自愈清除
+- 门禁 81→83：新 task491_selfcheck（A1 注册零残留+A1b 注释锚/A2 全量对账门；B1 四锚归属指纹+清理方法体+两终态调用点/B2 快照+失败块+回落/B3 守卫+5005+既有键/B4 实现体+声明+调用+两规则锚；C1 BuildTag 代际/C2 电池登记；selftest 8/8 反向咬人 P1-P8：注册回植/归属摘除/清理锚摘除/守卫摘除/hygiene 摘除/BuildTag 翻回/电池摘行/幽灵 selector 注入）+ task491_anchor_sweep 留档重放（BuildTag 26 门全形+前缀+mutation 锚三形态 Task490→Task491 顺延）；全量电池 83/83 ALL GREEN（ame365 pickaxe 门浅克隆克隆被截历史 rc=128 环境性红 → --unshallow 613M 补全后自愈 = 工作克隆跨会话失窃重建后浅化参数遗留判例：电池含 git log -S pickaxe 门，重建克隆禁止 --shallow-since）
+- 装机验证锚点（BuildTag = Task491 · 2026-12-06）：①点主页版本卡 = 不再闪退（滚轮拖拽选择，卡体无点按动作）②升级首启日志见 [PLProfiles] Task491: registry hygiene removed '…'（两张幽灵卡被清）→ 主页网格与版本列表实体一一对应③下载中断/失败再无幽灵卡残留（[MCDL] Task491: pre-registered profile … removed / [Ame369] Task491: vanilla install failed … removed）④畸形整合包导入被拒并明示（Task491 abort before profile registration）
+
+- 【闭环补记】CI r1 = 0f32a0175（PLProfiles.h 类方法声明热修）run 47639732788 一轮终绿；产物 ipa 236.3MB / trollstore tipa 236.3MB / dSYM 7.3MB 在位；BuildTag = Task491 · 2026-12-06 包面实锚
+
+## Task492 收官补记（2026-12-07）—— zink26 26.3.1 上架 payload + 陈旧锚 sweep 全绿（上会话打包前夜中断的最后一刀收完）
+
+- 日期：2026-12-07　构建：本提交（BuildTag = Task492 · 2026-12-06 保持——纯仓库面/打包面轮，零 Natives 代码改动）
+- payload 上架：task492_zink26_pack.py 跑批（本体 = download/zink26/libOSMesa26.dylib，zink26-build artifact 锚代：arm64 Mach-O 17434016B sha256 94c785df2dcd2630…）→ zink26-26.3.1.zip 3573037B sha256 7768656ed7dce755… 双仓字节级一致（确定性 zip 家法：date_time 固定 (2026,12,6,0,0,0)；包内 = manifest.json + libOSMesa26.dylib 两件，driver.json 不随包 = 会话零覆盖层）；双 index renderers = [mobileglues, zink26] 双条目（zink26 追加尾位，Task490 单条目终态 → Task492 钦定演进），updated=2026-12-07
+- 装载链零改动实锚：manifest dylib=libOSMesa26.dylib → AMETHYST_RENDERER → egl_bridge hasPrefix:@"libOSMesa" zink 分支自动命中（GALLIUM_DRIVER=zink + OSMesaMakeCurrent 呈现桥 + ZinkConfig 机型调优 + Ame429 绝对路径 dlopen 防内置件遮蔽）——task492 C2 三消费点静态对账门在案；内置 Mesa 25.0.7 zink 档（libOSMesa.8.dylib 17802296B）零触碰（C1 三锚，「不是直接替换25」执法）；MobileGL 内置件字节零动（Task490 架构延续）
+- 门禁 sweep（scripts/task492_anchor_sweep.py 留档重放）：22 文件 52 处 `Task491 · 2026-12-06` 正锚 → `Task492 · 2026-12-06`（上会话 65ef291b 翻代未及 sweep 的陈旧锚补齐）；前缀形态 `@"Task491 · ` 漏网 6 处补扫（task475/476 W1+S3 变异源/477/478/ame468——Task488 判例重演：换代 sweep 必须全形+前缀双形态）
+- 结构门换代（renderers 双条目 + updated 2026-12-07）：task476 V1 / task487 A4 / task488 B2 / task489 C3 / task490 A1 五门；selftest 反向探针全咬人（490 12/12 · 489 10/10 · 476 3/3 · 488 10/10 · 492 35 探针）
+- 事故二件：①工具链 `[`+`m` 相邻序列吞字（ANSI 清洗误伤编辑/显示双通道）——含该序列的字面量改用 chr(91) 运行时组装规避，显示层方括号缺臂视为假象以字节比对为准；②工作克隆 blobless 逐 blob 物化被超时中断产半截文件（ZL2VersionPages.m 截断 → task473 A5 假红）——物化完整性以 git status 内容比对审计重建后全绿
+- 电池：本地 27 门全绿（492/490/489/488/487/486/485/484/482/480/479/478/477/476/475/473/471/467/466/465/464/462/461/457/452/451/491）；CI 以 development.yml 全量电池为准
+- 工作区整理（仓库外，workspace git 单独落盘）：run79x CI 残骸 / scripts 日志与一次性脚本归档 / mesa tarball×2 / zink26 applytest 树 / tool-results 全清（1.2G→947M）；download/zink26/libOSMesa26.dylib 交付件与 work/zink26/mesa-26.3.1-revived/ 补丁树保留
+- 装机验证锚点（BuildTag = Task492 · 2026-12-06）：①渲染器仓库页双档：「MobileGlues（iOS 适配档）2.0.22」+「Zink（Mesa 26.3.1）」（sha ✓ 对账 7768656e…）②安装 zink26 档 → 设置→渲染器见「Zink 26.3.1 (iOS)」档位 → 选择启动 → 日志 GALLIUM_DRIVER=zink + OSMesaMakeCurrent 呈现链 + ZinkConfig 调优行 ③zink 运行时 dlopen 随包 libMoltenVK.dylib（r13 真装配语义，ZINK: failed to load 0 命中）④与内置 Mesa 25.0.7 zink 档并存可切，内置件字节零动
+
+## Task493 收敛轮（重制版扫描报告 P0-1/P1-1/2/3/P1-5 + P2-1/6/8/12/14 落刀 + 包名 prisma2 全形 + 官网 MD3 统一文档站 + 1代 v7.0 停维护公告与下载锁定 6.5.5；用户五项指令全链：APP 文件架构规范整理（不是仓库）/ 包名加 2 / 1代 7.0 改停维护并写明二代新功能（易懂）/ 两仓网页统一管理 + 详细文档（插件·控件制作 + 官方仓库投稿指南 + 问题解决库）/ 二代网页与文档 MD3 模板、一代宣传页设计保留）
+
+- 病历（用户上传《Prisma iOS 启动器全面扫描报告·重制版》，HEAD d1625c4 = Task492，独立监工线三层交叉验证）：P0×1 + P1×5 + P2×14 + P3×5，两大集中域 = 单根迁移半态收敛（marker 只记开始不记完成位）+ 渲染器插件链装载回退缺失（对照 VirGL Task219 判例的能力落差）；另用户侧五项产品指令。
+- ① APP 文件架构收敛轮（P1-1/P1-2/P1-3 + P2-1/P2-6，全部 main.m 单刀）：**marker 七步完成位图**——`.ame484_single_root_steps` JSON 位图（ame493_stepsMarkerPath/loadSteps/stepDone/setStepDone 四原语 + seal 收敛写位），幂等语义从「sourcesPresent 记状态」升级为「按位补跑未完成步骤」，注册表重写失败（读/解析/序列化/写盘四态 return -1 硬失败）不再被 marker 直通吞没（P1-1）；**fold 冲突归档**——顶层同名冲突不再静默跳过，冲突项整树归档 `instances_conflict-<yyyyMMdd-HHmmss>/` + 日志锚 `[Task493] fold conflict archived`，dst 权威绝不覆盖，迁移块不再每轮重跑（P1-2）；**.minecraft 真实目录入收编清单**——ame484_dotMCPath 第四源 fold + `.minecraft real dir folded` 锚日志，marker 落位恒真实根（P1-3）；**隔离 payload 冲突归档**（P2-1）——同名 mods/saves/config 不再有损合并，归档保底；**空壳判定零条目含隐藏**（P2-6）——仅剩 .fabric 的 instances 子目录不再连数据误删。
+- ② P0-1 渲染器装载回退（osm_bridge.mm + egl_bridge.m 双件）：osm_init 失败信号化——dlopen 落空显式失败 + 核心 dlsym 五槽位非空校验（`core dlsym slots missing -- refusing to report success`）+ 幂等闸（s_osmInitDone/OK），assert(dl_handle) 退役（Release NDEBUG 空编译判例清偿）；egl_bridge zink 分支按 Task219 VirGL 判例优雅回落——br_init 失败即 setenv 回 MobileGL（DirectVulkan 档）+ set_gl_bridge_tbl 重置 + 主线程一次性提示（ame493.osmesa.fallback.title/body 两键 **54 表全表落地纪律**，zh 系三表中文、其余英文基座回退等价）。P1-5 卸载当前选中插件同轮回 auto（PLRendererPluginService getPrefObject/setPrefObject video.renderer，与停用回 auto 语义对称，不再静默落 Task227 ANGLE 兜底）；P2-8 ame287 摘链显式 NSFileTypeSymbolicLink 判定（真实目录绝不 removeItemAtPath）；P2-14 插件路径白名单 ame493_inDir 分隔符边界（兄弟目录 plugins/renderer-evil/ 不再过闸）；P2-12 ZinkConfig GPU 映射换代（iPad8,9-12=A12 家族补档 / iPad13,1,2=A14 / iPad13,18,19=A13 / iPad14,1,2=A15 / iPad14,5,6=M2，弱机不再误拿 Ultra 256MB glsl cache 档）。
+- ③ 包名加 2（用户指令，与一代并存不覆盖）：com.prisma-devs.prisma → **com.prisma-devs.prisma2** 全形落地——Info.plist CFBundleIdentifier + CFBundleURLName/urlscheme、entitlements×3（codesign/sideload/trollstore）、Makefile ipa/tipa 产物名与 entitlements 生成器、os_log 双子系统（TouchControllerBridge/ios_transport）+ MRDT 后台会话 id、stikjit Helper/Host 四件、verify_task218 E 线重锚 + D3b welcome_completed 回注锚翻转（Task467 欢迎UI恢复轮语义）；**keychain 旧代凭据键 com.prisma-devs.prisma.ame131.credentials 有意保留**（一代/旧二代存量凭据无缝继承判例，注释在位）；xcodeproj/pbxproj 同步。
+- ④ 官网统一管理 + MD3 文档站（用户指令「二代网页和文档用 MD3 模板，一代宣传页设计保留」）：website 重写 Material Design 3——index.astro 407 行（hero/二代新功能/视觉巡礼/文档中心/公告/下载 Prisma Ⅱ 六区 + md3.css 478 行 token 体系 85 处 surface/elevation/primary 引用）+ **docs 五页**（public/docs/：plugin.html 插件 JS 制作指南含 manifest 字段表/权限注册表/JS API/六·提交官方仓库投稿流程；controls.html 控件布局制作指南含 v7 布局 Schema/按钮字段表/dynamicX·Y 定位表达式/布局仓库 controls/index.json 登记；renderer-plugin.html 渲染器插件；troubleshooting.html 39KB 问题解决库（渲染与性能/输入与控制/安装与数据/崩溃反馈指引/渲染器自动回退说明——同步本轮 P0-1 新行为）；file-architecture.html APP 文件架构（单根 Documents/minecraft 语义））；npm build 890ms 全绿。一代侧：repo-prisma 9e354187 宣传页顶部纯新增 55 行 p2- 入口条（一代设计零改动）+ **96c589a5 下载区锁定 v6.5.5**（7.0 终版为停维护公告无资产，latest 自动识别退役改固定版 + 双语说明；用户追加指令）。
+- ⑤ 1代 v7.0 发行版改写（用户指令「7.0 改成项目不维护了，需要新版本到二代，发行版写明二代新功能（要容易看懂）」）：GitHub Releases v7.0 标题改「Prisma 7.0 终版 —— 一代到此收官，新版本请使用 Prisma 2」+ 正文六段易读版（醒目停维护声明 / 二代新功能一览 MD3·渲染器仓库 MobileGlues 2.0.22 + Zink 26.3.1·单根数据架构·插件系统·AI 助手·MD3 文档站 / 下载与迁移指引——新包名独立 App 不覆盖一代 + 数据导出/导入迁移路径 / 结语）；announcements 同步地区声明与下载速度公告条。
+- ⑥ 门禁（电池 83→**85** 全绿）：task484_selfcheck **换代 task493_selfcheck**（A 线七锚保形 + A4 换锚 4 参 fold 四源收编 + B 线十二门保形 + B11 扩 ame493 两键全表落地 + **D 线十三门新锚**：D1 位图/D2 硬失败/D3 冲突归档/D4 .minecraft 收编/D5 隐藏空壳/D6 osm 信号化/D7 zink 回落/D8 卸载回 auto/D9 符号链接判定/D10 白名单边界/D11 GPU 映射/D12 包名 prisma2 全形/D13 文档站五页 + C1 Task493 代际 + C2 括号扩 osm/egl 双件；selftest 反向探针全咬人）；**task492 幽灵门清偿**（门体在库电池未登记 Task439 判例，补登记 task492 + task492_self 两行）；task493_anchor_sweep 留档重放（全形 55 处 + 前缀形态 7 处 task475/476/477/478/ame468 家法补面）；task493_i18n_fallback_keys + task493_i18n_finalize（zh 三表 ame493 中文换代 + ai.instance 三键 en/zh×3 四基表死键摘除——Task483 四基表漏网 56 表全清判例的边界补口）；电池 **85/85 ALL GREEN**（ame365 pickaxe 门 shallow 克隆环境性红 → git fetch --unshallow 618M 补全自愈，Task491 判例重放）。
+- ⑦ 逐条处置表（重制版报告对账）：**本轮落刀** P0-1 / P1-1 / P1-2 / P1-3 / P1-5 / P2-1 / P2-6 / P2-8 / P2-12 / P2-14 共 10 项；**梯队二待办** P1-4（疑似项按纪律不盲修——装机 gl_bridge make-current 探针 RESOLVED-SAME 取证后落刀 Task146 绝对路径口径）/ P2-11 / P2-13；**梯队三待办** P2-2 / P2-3 / P2-4 / P2-5 / P2-7 / P2-9 / P2-10 / ame483 键 50 表补齐（i18n sweep）/ ResourceListViewController 物理删除 / P3-a~e；**CI 侧待办** 83+ 门电池接 CI（正反锚 + selftest 门）/ 主 App 模拟器冒烟腿立项 / 语法腿 SKIP 显式失败 + 子目录 TU 口径。
+- 装机复验锚点（BuildTag = Task493 · 2026-12-07）：①包名首证 = IPA 内 Info.plist CFBundleIdentifier = com.prisma-devs.prisma2（与一代并存安装互不覆盖，桌面双图标）；②旧版升级装机必现 `[Task493] single-root migration` 位图补跑行或零重复迁移行 + 冲突时 `instances_conflict-<ts>/` 归档目录在场且日志锚可见；③zink 插件异常环境（装后删目录/沙盒拒载）必现 `[egl_bridge] Task493 OSMesa plugin load FAILED -- diverting renderer to MobileGL` + 一次性提示弹窗 + 游戏照常启动（不再 SIGSEGV）；④卸载当前选中渲染器插件 → 设置页渲染器档位即时回落 auto；⑤A12X/Z 与 iPad 9/mini 6/iPad Pro M2 弱机首启 ZinkConfig 档位日志不再 Ultra；⑥「文件」App .minecraft 真实目录数据整树在位（P1-3 收编后旧 .minecraft 用户数据自动归位）。
+
+## Task494——PDF 重制版余项清偿 + 线上四连修复（电池 85→87）
+
+- 病历：①mclo.gs/IgDIMHE（zink26，iPad16,8/T8132）hs_err 定谳 SIGBUS(BUS_ADRALN)@StubRoutines::call_stub、JVM 启动后 0.67s、命令行实锚 `-Duser.dir=…/Application/7ACEA57C-…（旧 LC 容器死路径）/minecraft/modrinth_…` + 裸名 OSMesa26 + Frameworks/插件双路径 java.library.path——用户 gameDir 死容器判断成立，且为同机 MG 会话（user.dir=当前容器）正常启动外的唯一结构差异；②重制版报告 Task493 未清偿余项：P1-4、P2-2/3/4/5/7/9/10/11/13、P3-a~e、i18n 50 表、ResourceListViewController 死码、CI 三盲区（电池未入 CI / 语法腿 SKIP 盲区 / 新 TU 缺席面）。
+- 根修（A 线·容器重托管同源）：ZL2GamePath 新公共原语 `ame494_healLegacyGameDirPath`（绝对路径+不存在+含 /Containers/Data/Application/ 三判据 → 按最后一个 minecraft/Documents 段重托管至当前 gameHome + `[Task494] container rehost` 日志锚）；下发链 gameDirForProfile 绝对分支收口；main.m 注册表重写第五判据（迁移面同接入）；ame353 三返回点同经 heal（P2-2 校验链同源）；ame491 R2 三候选（嵌套/平铺 versions/<vid>.json/AME_VERSION_ROOT，P2-9）。
+- 根修（B 线·JavaLauncher 六门）：P1-4 插件会话 opengl.libname 绝对路径终值兜底（ame494_pluginDylibAbs=resolvedDylibPath，Task146 判例插件版）；P2-3 AME_LAUNCH_VID 入口早期发布（MG config 写盘前，Task486 点幂等保留）；P2-4 五键陈旧 env 入口清扫（AME_VERSION_ROOT/AME67/AME429×3，数组循环形态）；P2-5 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS 从渲染器切换块摘除（zink26/Mithril 等 MoltenVK 底座会话保留防黑屏旋钮，init_loadDefaultEnv 每轮重设）；P2-7 fml.toml 引号形态专用正则 ame494_rxQuoted（task482 裸值锚保形）；P2-10 Task481 注释随实际日志序纠偏。
+- 根修（C 线·渲染器链）：P3-d s_firstFrameRendered 改 _Atomic BOOL（三写者竞态封死）；P3-a manifest dylib 字段强 NSString 校验（NSNumber .length 崩溃面封死）；P3-b .ame429-old-* 残根清扫（60s 幼龄宽限 + pl494_installInFlight 在途哨兵双护栏）；P3-e 卸载 id 字符集校验（[a-z0-9._-]，Task493 P1-5 保形）；P3-c isZinkRenderSelected 复活（影子协议读 ame_effective_renderer/注册表 dylib 前缀，原恒 NO 死语义退役）；P2-13 渲染器仓 zip 下载复用四路镜像链 + 错误四级分级文案（network/sha/zip/disk，ame494.repo.download_failed.*）；P2-11 Task138 dylib 守卫插件豁免（ame494_pluginKeyHit 注册表查询，后缀守卫仅管内置）。
+- 根修（D 线·UI）：分辨率即时调节复活——根因双点：Task340 ame340_mc_resize_channel_alive 对 LWJGL2 垫片直调形态恒 NO（Toast 恒 next_launch）+ 全屏即时路径缺 Task255 真值对账（信念已换呈现面未换）；ame328_applyResolutionInSession 与 ame338_commitPendingResolutionGeometry 双落点补 ame255 对账 + 失配 >2px 真值反解 screenScale 同帧收敛；垫片形态诚实回落 next_launch（ame340_selfcheck 保形）；刘海屏安全区——`video.notch_safe_area` 默认 YES（PLPreferences 注册）+ ZL2SettingPages 开关行（ame494.notch_safe_area.title/detail）+ Ame494NotchSafeAreaChanged 广播 + GameMenuOverlayView 五处消费点（FPS 默认位/齿轮 dock/字幕钳位/屏幕钳位/拖拽实时钳位，keyWindow.safeAreaInsets 自动识别，关闭恒零 inset 保形）；泡泡糖预设——ZL2DynamicPalette 第 7 套 mode 9 种子 0xE06C9F（值域 0..9）+ 设置页 UI 直达 + 标签键 ame429.f.palette.bubblegum + 翠风/霞紫 UI 标识 9/10→隔离标记 90/91（仍走 CUSTOM 通道，落盘语义冲突消除）。
+- 根修（E 线·CI/站点/卫生）：development.yml 新增 gates job（电池全量入 CI，macos-15 timeout 45，tee build/gates-battery.log 落盘 upload）；ui_fluent_smoke.sh 语法腿收集扩子目录（find 排除 external/ThirdParty/terracotta/Preview）+ SKIP→白名单外显式失败（scripts/syntax_leg_allowlist.txt，静态 include 可达性推演 5 条目）+ preview/iPad/shell 三腿截图前泡泡糖注入（AME_PREVIEW_THEME_MODE=9，harness 桩读 NSUserDefaults 同构 defaults write 注入/腿毕还原）；PPT showcase/scrolly 文案换代（zink26 26.3.1 插件 + MobileGlues 2.0.22 + 内置 MobileGL 渲染矩阵表述 + 官方仓库投稿（Pull Request）+ 泡泡糖纯 CSS 色卡新页，15→16 页，40/40 替换操作实锚 +8.2KB/+8.4KB）；i18n：ame483.gamedir.single_root_hint 补齐 50 表（25 大语种新译 + 其余英文基座）+ Task494 七新键全表 54/54（逐表 parse 校验 PASS）；ResourceListViewController.m/.h 物理退役 + CMakeLists:666 摘除 + verify_task136 存活清单同步（36/29/0 复跑绿）+ ResourceCardTableViewCell.h 注记换代。
+- 门禁（85→87）：+task494 正反双门（A-F 六线 27 检 + selftest 反向探针）；task484 A4 换锚 4 参 fold 保形补齐（Task493 预存红灯清偿）；25 门 BuildTag 断言统一换代（全形日期/前缀两形态 + ame468 S4 MVK unset 换锚「切换块必须无 unset + ★Task494 P2-5 注释锚」+ task476 S3 探针变异源换代）；终态 PASS 87/87 ALL GREEN + task439 代际锚 + task191 strings 双门绿。
+- 判例入册：①显示层吞字假象——终端 ANSI SGR 序列可吞「`[m`」两字节，「branches: ain]」实为完好的 `[main]`（od -c 定谳，worklog 3201/3820 早有归档）；改配置前先 hex 复核；②门脚本 BuildTag 换锚存在三代形态（全形日期 / 前缀 `Task493 · ` / selftest 探针变异源），每轮换代必须三轮同查同改；③「门换代必须同轮修上一代门」——task484 A4 两轮失配红灯能潜行至本轮，说明电池红门在 CI 外的静默期即盲区（gates job 入 CI 后此盲区封死）。
+- Stage Summary: PDF 重制版 P0×1/P1×5/P2×16/P3×5 全量清偿 + 线上四痛点（gameDir 死容器/zink26 SIGBUS 链/分辨率即时调节/刘海屏安全区）闭环 + 泡泡糖预设上线 + 二代站 PPT 文案换代 + 一代站入口条改指宣传站（跨仓）+ CI 电池入 CI；BuildTag 重锚 Task494 · 2026-12-07。
+- 装机复验锚点（BuildTag = Task494 · 2026-12-07）：①死容器实例启动：`[Task494] container rehost: …7ACEA57C… → 当前容器` 后 Fabric mods 目录创建成功、exit(1) 消失；②zink26 会话：`[Task494] P1-4: plugin session opengl.libname -> absolute …` 在场 + SIGBUS 复现性观察（若仍崩，下轮聚焦 -Xss32M × STACK rlimit 1008k 与 MirrorMappedCodeCache 轴）；③游戏内菜单调分辨率即时生效（`[SurfaceVC] Task328/494: in-session resolution apply` + Task255 AUTO-CORRECT 同行）；④设置→外观选泡泡糖即时换装（`[Task494] palette preset bubblegum applied (mode=9 seed=0xE06C9F)`）；⑤刘海屏机型悬浮件不钻刘海（`[Task494] notch safe area applied insets=… (pref=1)`），开关关闭恢复贴边。
+
+### Task494 闭环补记（CI 双绿收官 · r1）
+- faecb4e2 首跑双红取证：development.yml run 47830418108（JavaLauncher.m:5125-5128 `ame494_pluginDylibAbs` 4× use of undeclared identifier——随行声明困在 if(NSDictionary) 插件块作用域（3704-4516 行），消费点位于 if(glLibName) 推导块（4956 起）兄弟作用域不可见）+ ui-smoke run 47830418069（ZL2SettingPages.m:618 `!setPrefBool` 对 void 返回取反 = invalid argument type 'void' to unary expression（LauncherPreferences.h:83，全仓既有调用均语句式）；MultiplayerViewController.m 头链缺失未入白册——ZeroTierSockets.h 实锚在 submodule Natives/external/ZeroTierFramework（gitlink，clean checkout 空目录，ZeroTierBridge.h:24 经 -I Natives 引用链拉入），Task494「缺失+未入册=显式失败」新口径首例命中）。
+- r1 三刀修复（commit 053ae9ac，21+/7-）：①JavaLauncher.m 声明提升 launchJVM 函数体层级（随行赋值/置空三处语义零改动）；②ZL2SettingPages.m 改回读校验（getPrefObject 承接注册缺失防线语义，诚实落日志不假报成功不变）；③syntax_leg_allowlist.txt 补册 MultiplayerViewController.m（头链迁移面外，出包 job 全量编译覆盖）。
+- 复跑全绿：development.yml run 47835118758（build + gates + smoke 三 job 一轮全绿）+ ui-smoke 手动 dispatch run 47842154996（窄路径过滤未自动触发，dispatch 补跑同脚本同 commit）；本地 verify_task494r1（单声明@函数体层级 + 双文件括号平衡 + void 取反清零 + 白名单 sed 剥注释解析复验）PASS。同窗口一代仓 Development build 三连取消（47780288478/47806173860/47830369422 同款 ~15 分钟零步骤取消 = macos-latest 池供给抖动，Task333 病灶复现；同窗口本仓 macos-15 正常出包 = 非账号级限额），一代 rerun attempt 2 一轮终绿零改码（详见一代仓 worklog CI 闭环补记）。
+
+## Task495 —— 渲染器插件 dlopen 根治 + 后端两档收敛 + 安全区严格权威 + 分辨率真值 + 旧容器数据物理迁移 + 站点/PPT 泡泡糖刘海换代（电池 87→95）
+
+- 病历（用户八连，htus71C 实锚）：①渲染器插件加载失败（mclo.gs/htus71C 行 811 `java.lang.UnsatisfiedLinkError: Failed to dynamically load library: …/Prisma2/plugins/renderer/zink26/libOSMesa26.dylib(error = null)` @LWJGL MacOSXLibraryDL→GL.create→Fabric 启动链→JVM abort）；②MobileGL 高级后端应只有 DirectVulkan/DirectGLES 两项；③刘海屏安全区「开=必须有、关=必须没有，仅首次启动识别机型定初始值」（旧实现 pref=1 无刘海 iPad insets 全零=开了没效果）；④各界面要么自适应要么可上下滑动；⑤游戏内调分辨率后仍显示 100%；⑥neoforge 模组只有 2 个（FML Mod List 仅 Minecraft+NeoForge 本体）；⑦网页文档扩充；⑧PPT 截图泡泡糖化 + UI 预览缺刘海/安全区视觉。
+- 根修（A 线·渲染器插件 dlopen 根治，JavaLauncher.m +296 / main_hook.m）：**发射前预检三件套**——①retag pass 强制补跑 + 依赖预载（`ame495_preflightPluginDylibs`：Mach-O LC_LOAD_DYLIB 解析（`ame495_readMachOSummary` fat/thin 头摘要取证）→ 插件目录兄弟 dylib + 内置 Frameworks 命中逐个 `RTLD_NOW|RTLD_GLOBAL` 预载，预载句柄常驻表（16 槽）**绝不 dlclose**——句柄保活，LWJGL 后续 dlopen 按已装载镜像 inode 去重直返缓存句柄）；②发射前自探（`ame495_probeDlopenEndpoints` 双 endpoint：fishhook orig_dlopen 先行、sys_dlopen(RTLD_NEXT) 复验，RTLD_NOW→RTLD_LAZY 降档重试，失败逐条 NSLog dlerror/errno/大小/sha8/头摘要——dyld 拒载必设错误串，error=null 形状的取证在本层补齐）；③回退链（插件块调用点）：自探失败 = 本会话回落内置 Mesa25 osm 档（RENDERER_NAME_VK_ZINK=libOSMesa.8.dylib 随包恒在）继续启动，`ame494_pluginDylibAbs` 置空 + AME429 插件三 env 卸载（Task493 P0-1「osm 装载失败信号化+zink 回落」判例同族）——**绝不 abort**。**main_hook 双 endpoint 复验两臂齐装**：htus71C 精确形状 = shouldUseDyldBypass 分支 **fixup 臂**（插件 dylib needsZinkRebind 命中 libOSMesa26.dylib → needsPostLoadFixup=TRUE 必走）单打 sys_dlopen(RTLD_NEXT)——LC interposer 中间层对未知路径短路返回 NULL 且不设 dlerror 的黑洞嫌疑无法排除；fixup 臂 + 非 fixup 臂均补 orig_dlopen rescue（sys 错误串一次性先读走、两串错误本层转记落盘），musttail 尾返 sys_dlopen 退役（分支 1/3 尾返 hooked_dlopen_26_ppl/orig_dlopen 原生形态不涉黑洞保形）。
+- 根修（B 线·后端两档 + 安全区严格权威 + 分辨率真值）：**后端两档**——ZL2SettingPages MobileGL 高级后端列表收敛 `@[@"DirectVulkan", @"DirectGLES"]`（用户指令）+ 共享规范化器 `ame495_normalizeRendererBackend`（LauncherPreferences 实现/.h 声明；旧名 auto/vulkan/gles 大小写不敏感 → canonical 两档，未设/未知 → DirectVulkan 缺省终值与 ame142 解析链对齐；消费链三处同收：设置页回显/AmePluginBridge 注册白名单/LauncherPreferences ame142 链，迁移期旧物理键 libmithril 直存保形，防写入不存在后端致黑屏）。**安全区严格权威**——`ame494.notch_initialized` 首启识别哨兵（PLPreferences 注册，两段键遵 Task239 判例）+ `ame495b_notchFirstRunInitIfNeeded`（判定口径方向无关：max(top,left,right)>30||bottom>30——刘海机型 44-59、非刘海 ≤24，30 分界；insets 全零=窗口未布局延后重试不猜不落哨兵；挂载点 SceneDelegate didBecomeActive layoutIfNeeded 后 + GameMenuOverlayView init 懒兜底）：首启一次写定 video.notch_safe_area 初始值（刘海机 YES/无刘海 NO），之后机型永不二次干预；消费点语义重写——pref=NO → 恒 UIEdgeInsetsZero 强制贴边、pref=YES → 系统 safeAreaInsets 原样生效（删除旧「全零短路」与轴映射，开关=运行期唯一权威），GameMenuOverlayView 6 处消费点（字幕钳位/默认位/屏钳/齿轮拖拽钳/dock 边/统计拖拽钳）同一函数走查 + Ame494NotchSafeAreaChanged 广播即时重排（不重启会话）；日志升级 `[Task495-B] notch pref=… insets=… sysInsets=… firstRunInit=… device=…`（直接判读 "pref=1 insets=0" 是机型事实还是漂移）。**分辨率真值回显**——`ame495b_liveResolutionPercent` 真值原语（全屏态 CAMetalLayer.drawableSize ÷ (surfaceView 点宽×screenScale) 反解 = updateSavedResolution 恒等式逆运算；自由窗冻结态/真值不可读回退信念 resolutionScale）+ `Ame495BResolutionTruthChanged` 广播 6 挂点（ame328 全屏/ame328 自由窗重算/ame338 提交/ame255 AUTO-CORRECT/updateSavedResolution 尾部/ame247 didBecomeActive）+ 消费三面：HUD stats 新增 RES: N% 段（创建即推真值 + 广播即时重绘线程安全转主队）、游戏内面板副题/勾选档改读真值（勾选 ±2 取整容差、分歧落取证日志）、设置页滑条广播回显（程序赋值不触发 onValueChanged 无回写环路、观察者武装旗标防 rebuildGroups 重复注册）。
+- 根修（C 线·旧容器实例数据物理迁移，main.m +546 / ModService.m）：`ame495_migrateLegacyContainerData` 五件套——①候选根枚举：遍历 /private/var/mobile/Containers/Data/Application/*/（排除当前容器 UUID）按已知形态探测（Documents/Data/Application/*/Documents/minecraft、Documents/minecraft、Documents/.minecraft 等）；②白名单搬移（mods/saves/config/resourcepacks/shaderpacks/coremods/screenshots/options.txt/servers.dat/servers.dat_old/usercache.json/kubejs 等，对齐 Task484 收编清单扩面）：目标不存在 → move（跨容器 rename 失败 → copy+字节校验通过后摘源），绝不裸删旧容器数据；③冲突归档：当前根已有同名内容 → 不覆盖，整树归档 `ame495_migrated_archive/<timestamp>/`（Task493 fold 冲突归档家法）；④幂等落账：`ame495_migrate.done` 标记（含源根 UUID/统计 JSON），已落账根再现内容零开销跳过，skipped>0 的根不落 marker（P1-1 失败不掩埋下轮续搬判例）；⑤`[Task495-C] legacy data migration done: roots=… mods=… saves=… conflicts=… archived=…` 统计日志每根一条来源/去向。病历闭环：Task494 重托管只修路径指针，mods 等用户数据文件留在旧容器（7ACEA57C）尸体里 → FML gameDir/mods 空目录 → Mod List 只有 Minecraft+NeoForge 本体——本轮 sweep 把数据搬进当前根。
+- 根修（D 线·站点/PPT）：showcase.html + scrolly.html 全 16 页泡泡糖 CSS 变量层换装（101/109 处逐行替换，长行白名单保护 base64 截图；色源 ZL2DynamicPalette mode 9 seed 0xE06C9F → #E06C9F/#E8A8C8/#C2186B/#FFF0F5 色卡页自洽）+ 9 台预览机刘海/灵动岛造型（ame495-notch 类族：灵动岛胶囊/贴顶缺口两形态）+ 安全区三件套视觉（顶部晕带/虚线安全区框/角标，截图叠 0.10-0.14 泡泡糖 multiply 色罩）+ TASK495 构建标注注释换代（前代 TASK494 留档）+ 6 页文案换代（插件加载失败自动回退/后端两档/数据自动搬迁/安全区开关语义）；docs 五页扩充：troubleshooting 39→44 条（#plugin-fallback/#mods-migration/#notch-safe-area/#resolution-100/#container-uuid 五新条目 + 目录计数 13/9/18）、plugin.html 六·常见加载失败排查表（日志四关键字逐条含义）、renderer-plugin.html zink26 单文件形态 + Mesa25 回退专节、controls.html 投稿 PR 检查清单 7 项、file-architecture.html ame495_migrated_archive 条目、index.html 卡片摘要同步；index.astro 特性卡/文档卡文案换代（一代站 GEN1_SITE/gen1-card 区零触碰）。无头浏览器实测两 PPT 零 JS 报错 + 8 图完好 + 几何量测符合设计值。
+- 门禁（电池 87→**95**）：task495a/b/c/d 四线四自检 + selftest 反向门全绿（a：Mach-O 解析/双 endpoint/回退链/后端两档/libMobileGL sha28490080/插件 zip sha 与 index.json 实锚；b：哨兵注册/首启链/6 消费点/分辨率真值/滚动收口 48 锚；c：15 函数族/白名单/幂等/冲突归档 + 临时目录场景重放（B6.1 修正：B5 未落账根下轮续搬冲突归档 = roots 2 正确预期）；d：泡泡糖色值锚/刘海视觉锚/旧色清零/5 条 troubleshooting/HTML 标签配平 69 项——顺手清偿 check() 全局引用 main 局部量 failures 的潜伏 NameError）；**task495_anchor_sweep 留档重放**：25 文件 59 对全形 `Task494 · 2026-12-07`→Task495 + 5 文件前缀/进代门（task475/476/477/478 + ame468 S 门）+ task476 S3 selftest 变异源随代顺延（靶值旧代保持）+ task494 E5 PPT 标注字面量 TASK494→TASK495（PPT 同步补 TASK495 注释）+ BuildTag 重锚 `Task495 · 2026-12-07`（task439 锚门绿）；电池 **95/95 ALL GREEN**（基线 stash 对照 0 红 → 全部红均本轮改动引起并逐一收口）。
+- 装机复验锚点（BuildTag = Task495 · 2026-12-07）：①zink26 会话日志必现 `[Task495-A] retag/dep preload/sibling preload/PRELOADED and handle kept` 行链，GL.create 走通；若双 endpoint 仍败 → `[Task495-A] dlopen FAILED on both endpoints` 取证行 + 会话回落内置 Mesa25 照常启动（不再 UnsatisfiedLinkError abort）；②设置→MobileGL 高级→渲染后端仅 DirectVulkan/DirectGLES 两行，存量 auto 读回显 DirectVulkan；③首启无刘海机型 pref 初始 NO；开关关闭贴边、开启安全区即时重排（Ame494NotchSafeAreaChanged 不重启）；④游戏内调分辨率 → HUD `RES: N%` 段与面板副题即时跟手（ame328/338/255 链路）；⑤换容器/重装后首启 `[Task495-C] legacy data migration done` 统计行 + mods 满员回归（冲突项在 ame495_migrated_archive/ 可查）；⑥showcase/scrolly 泡泡糖主题 + 刘海/灵动岛与安全区视觉 + TASK495 标注在场。
+
+## Task496 —— 内置 MobileGL 升级 dev261101 + 守卫重放 + 隔离开关持久化根修 + 界面滚动二轮收口（电池 95→101）
+
+- 病历（用户三连）：①「请把内置 mobilegl 更新到 dev 最新版本」；②「版本隔离开关默认开启（还有手动开启之后重启启动器又关闭了）」；③「各个界面的屏幕尺寸要么自适应要么可以上下滑动」（Task495-B 一轮审计后复诉）。
+- 根修（A 线·内置 MobileGL 升级 dev261101）：源 = MobileGL-Dev/MobileGL GIT@45ed759（2026-11-01 dev 快照，iOS 侧最新可得构建；上游 release v26.11-alpha.1/.2 仅 Android APK 载体）经 Witch-Launcher/Witch_launcher main Frameworks blob 直取（免 304MB 包下载，其 0.0.6 预发行同源）；版本 = **dev261101**（dev+YYMMDD 钦定形态，PROVENANCE 版本体系留档条款兑现）；size 16507104B（前代 16447088B 退役），平台 iOS minos 14.0，GIT@45ed759 内嵌实锚。**★Task487 守卫重放**：上游 glslang fork（MobileGL-Dev/glslang main，2026-12-03 push）SPIRV/GlslangToSpv.cpp L2431/L5034 三处 convertSwizzle 调用点至今零判空 → 新构建不带守卫必复发装机 SIGSEGV。新件未剥本地符号（42167 符号）→ 符号表精确定位 `TGlslangToSpvTraverser::convertSwizzle` = 0x536AA8-0x536C70，capstone 校准老件补丁现场（0x52C8A0 函数序言 cbz→epilogue 0x52C9C0 同构）后按新布局落刀：**0x536AC4 `add x29,sp,#0x70`（0x9101C3FD）→ `cbz x1,#0x536C48`（0xB4000C21）**——null node 软降级 void 早退（与函数自身 b.lt 短 swizzle 早退同路），非空路径五字逐字节原样（ldr trio / str x0,[sp] / mov x19,x2 保形）；牺牲指令选型逐一排除实锚（str x0,[sp] 有 0x536BE8 读槽非死存储、mov x19,x2 为 blr 后唯一向量锚、str 槽改寄存器方案三改二不够——FP 装载全函数零 [x29] 引用 = 唯一安全牺牲，epilogue 经 [sp,#0x70] 恢复调用方 x29/x30 不受影响），一补罩三调用点。**配对决策**：libMoltenVK 保持 Task469 代零动（zink26 会话 MoltenVK 依赖经内置 Frameworks 解析，换件扰动 Task492-r13 已验证面；新件同名 install_name 由 1.4 SDK 导出面超集满足）；libc++ 伴侣对 Task470 代零动（Witch 仓无变更提交实锚）。**ame468 GHOST 解禁判例兑现**：MOBILEGL_MAGMA_MAX_DRAWS_PER_COMMAND_BUFFER / MOBILEGL_MAGMA_DESCRIPTOR_TRIM_FRAMES 两名在 dev261101 strings 实证在场（GHOST 清单自身注记「下轮若做 MobileGL main 源码构建升代才可解禁」），移出 GHOST（暂不 setenv 接线，交后续轮）。
+- 根修（B 线·版本隔离开关持久化根修 + 默认开启）：病灶定谳 = **versionIsolation 注册在 internal 子字典（真键路径 = internal.versionIsolation），Task473 读写两侧用顶层裸键 @"versionIsolation"：Getter 永远 miss（"could not find" 日志噪音源）+ Setter 永远静默丢弃（Task334 "Setter 静默丢弃族" 同族）→ 手动开关从未落盘，重启恒回出厂值**——用户观感"手动开启之后重启启动器又关闭了"实为从未写成功。修复三刀：①注册默认 @NO→@YES（用户钦定"默认开启"；存量装机无人能写成功过 = 无显式旧值可保护，升级即 YES）；②设置页 ame473 开关行读写换 internal.versionIsolation + [Task496-A] 持久化日志锚；③ZL2GamePath globalIsolationDefault 读侧同换（裸键版隔离判定恒 NO 的静默病灶同根）。
+- 根修（C 线·界面自适应/可滚动第二轮深度收口，8 文件 +360/-25）：更严口径 = 逐页走"最长内容路径"（全展开分组 + 键盘弹出 / 长描述 / 长摘要 / 长版本名 / 长房间列表），最小可视高 ~320pt；审计结论表内嵌 ZL2SearchIdViewController.m（18+ 页逐页 OK/补修+证据锚）。补修：ZL2VersionDetailViewController 左轨 9×56pt≈540pt 竖向滚动（railScroll，轨带=头卡底→安全区底，ZL2SettingsViewController railScrollView 先例）；ZL2PluginDetailViewController 信息行 detailTextLabel 行高 boundingRect 自适应（长摘要不剪尾）；ZL2M3Kit 弹窗长正文 bodyScroll（卡高封顶 ≤ 安全区-32）；ZL2ThemeCustomSheet Hex 输入键盘避让（dealloc 摘除）；ZL2AssetSearchViewController 弹层高度域自适应 MIN(上限, 视口-56) + 键盘避让观察者；MultiplayerViewController 表 contentInset 键盘避让；LauncherPrefContCfgViewController 采集模态纵向链自适应 + 示意图宽度随视口；ZL2SearchIdViewController 二轮复核锚。已滚动页复核：设置页 scrollView 骨架全子页继承 / 主页网格+menuScrollView / 版本页 ameV13 骨架 9 装配点 / 版本列表·渲染器库·插件库 UITableView 自适应行高全部保形。
+- 门禁（电池 95→**101**）：task496a（隔离三刀+裸键清零+括号相对 HEAD 增量口径）/ task496b（8 页锚+审计表+越界哨兵）/ task496c（新代 sha/size/GIT 标记+补丁字对账+配套零动+Mach-O platform 互证+PROVENANCE 双代条目）三线三自检 + selftest 反向门全绿；**task496_anchor_sweep 留档重放**：30 文件 76 对全形/前缀/变异源 Task495→Task496 + task494 E5 PPT 标注 TASK495→TASK496（PPT 双代注释在场）+ 旧 sha 残留面清零（PROVENANCE 历史段断言形态豁免 = 双代互证合法用途）+ 八门指纹换代（ame468 S10/task435/task487 A1A2C1C2/task488 留档/task489 B3/task490 A3/task493 A6→task473 A6/task495a C1/task495b D1/task495c A4.2 换代豁免/task470 R4/task493 链）；BuildTag 重锚 `Task496 · 2026-12-08`（439 锚门绿）；电池 **101/101 ALL GREEN**。
+- 装机复验锚点（BuildTag = Task496 · 2026-12-08）：①设置→关于版本行 = Task496 · 2026-12-08；②MobileGL 会话首启日志 `[JavaLauncher] Task487: glslang guard generation reset -- marker dylibSha=… vs active=9eafd764c0becd0c`（守卫代际归属新代对账）+ zink26 会话不受扰动（libMoltenVK 零动）；③设置→版本隔离：默认开（升级后首启即 ON）、手动关→重启仍 OFF、手动开→重启仍 ON（internal.versionIsolation 真键路径落盘 + "could not find preference versionIsolation" 噪音日志消失）；④iPhone SE 横屏 / iPad 分屏窄高下：版本详情左轨可竖向滚动、插件详情长摘要完整可读、M3 弹窗长正文可滚、搜索/多人/主题/控制配置页键盘弹出不遮输入；⑤PPT showcase/scrolly 泡泡糖主题 + 刘海视觉 + TASK496 标注在场。
+
+## Task497 —— MobileGL 12 月最新版（dev261207）renderer-repo 官方仓库上架 + mobilegl2612 构建通道（part 1/2 用户铺垫 + part 2/2 收官）
+
+- 病历（用户钦定 2026-12-08）：「是把 MobileGL 更新到官方仓库的 12 月最新版本」——Task490 通道收敛后 MobileGL 仅内置随包（dev261101/45ed759），官方仓库（renderer-repo）无 MobileGL 可安装档；用户 2026-12-08 自推 part 1/2（scripts/mobilegl_glslang_guard.py glslang swizzle 判空守卫源码级补丁器），本任务 = part 2/2 构建通道 + 双仓上架（内置件不动，仓库侧补位）。
+- 本体：MobileGL-Dev/MobileGL @ 7a04609972a2886a55eab98e358f738dc37706ef（2026-12-07 上游最新快照 = 内置 dev261101 之后的 12 月新一代；12 月上游实锚：Magma 大写入 device-local 化 0515321 / monolith 单 renderer 保持 666293a / DirectGLES 采样器 "__" 前缀黑屏修复 14cac49 等）。iOS arm64 源码 CI 构建（macos-26，Witch dep_mobilegl 已验证配方：MOBILEGL_IOS=ON + iphoneos SDK + min 14.0 + 随包 libMoltenVK/libc++_cxx23/libc++abi_cxx23 链接面 + DISAGGREGATED=OFF + MOBILEGL_BUILD_STAMP=pin）+ **Task487 血统守卫随源码进构建**（本代起免二进制 cbz 补丁）。
+- CI 通道（.github/workflows/mobilegl2612-build.yml）：workflow_dispatch + push paths（本 workflow + part1/2 补丁器）双触发；构建 → 后处理（install_name -id @rpath/libMobileGL.dylib + MoltenVK.1 记录名归一 + vtool 平台 2 retag + ldid ad-hoc）→ 发布器 task497_mobilegl2612_ci_publish.py（id=mobilegl2612 / version=dev261207 / dylib=libMobileGL.dylib 精确 strcmp 路由唯一合法名；arm64 Mach-O + marker 二进制硬执法；manifest 安装器口径预检；确定性 zip FIXED_DT）→ 双仓上架 + 内置件零触碰 shasum 终局执法。
+- 三轮真红收口：①首跑 r1 = 上游 __APPLE__ 分支 Definitions.cpp Vector/SizeT 未限定名（clang 5 连错实锚 job 147285496540；上游 macOS/iOS 自述无 CI 覆盖；全树 22 文件 __APPLE__ 扫描唯一坏点）→ mobilegl_apple_definitions_qualify.py 源码级限定名补丁器进构建链（幂等 + 漂移响亮失败）；②二跑 r2 = part1/2 sink `static volatile const char*` 只 volatile 所指对象，指针读取可被 -O2 消除 → marker 整链 dead-strip（strings 执法实锚缺席，其余全绿）→ `__attribute__((used))` 直保 marker + `static const char* const volatile` 真指针 sink（本地 clang 族 -O2 A/B 复现旧式 0 命中 / 新式 1 命中 + 真实插入片段编译执法）；③三跑全绿 13/13 步（run 48014310644）。
+- 上架 payload（CI 发布提交 d7d0a15，仅双仓 4 文件——内置 libMobileGL.dylib 零触碰）：renderer-repo/plugins/mobilegl2612-dev261207.zip = plugin-repo 同 payload 字节级一致（5807822B，zip sha256 48ad8e85d4329952…）；本体 libMobileGL.dylib 18786176B sha256 5d3081fae448eff9…（Task487 marker 二进制在场执法通过）；双 index renderers = [mobileglues, zink26, mobilegl2612]（Task490 mobileglues 2.0.22 / Task492 zink26 26.3.1 条目原样保留，尾位追加），updated 2026-12-08；app 下载链路（raw.githubusercontent 官方镜像基址）终验 HTTP 200。
+- 会话链（零启动器改动面——插件机制原生消化）：安装 → plugins/renderer/mobilegl2612/{manifest.json, libMobileGL.dylib} → ame495 preflight 插件目录绝对路径 dlopen 先于内置（@rpath 去重 = 插件镜像胜出，Task475/494/495 链）→ egl_bridge isMobileGLRenderer 精确 strcmp 命中 → MOBILEGL_BACKEND_TYPE=DirectVulkan/DirectGLES 两档（Task495-B 收敛语义，设置档可切）→ OpenGL 4.6 Core（DirectVulkan→MoltenVK→Metal / DirectGLES）。
+- 门禁：task497_selfcheck.py **53/53 ALL GREEN**（发布前 32 门 + 发布后 21 门：workflow 钉位 / 发布器常量 / 双仓 index 两态 / zip 布局 + manifest + marker + sha 镜像 / 双仓字节一致 / 内置件零触碰锚 9eafd764…·16507104B）。版本规范兑现：MobileGL = **dev261207**（dev+YYMMDD 钦定形态，「每次发版必改版本号」）。
+
+## Task498 —— MobileGL 渠道对调：内置升 12 月最新 dev261207，11 月版 dev261101 转插件仓回滚通道（电池 101→103）
+
+- 病历（用户钦定 2026-12-08）：「不是上架，是替换内置的 modilegl，把之前 11 月的 modilegl 放到插件仓库」——Task497 把 12 月版以 mobilegl2612 插件条目上架属误读；正确语义 = 渠道对调：12 月最新版转正内置 vendored 本体，原内置 11 月版原字节转插件仓 = 回滚通道。
+- 对调本体：①内置 ← dev261207（5d3081fae448eff9… / 18786176B，MobileGL-Dev/MobileGL @ 7a046099，Task497 mobilegl2612-build 三轮真红 CI 源码构建产物，zip 载体原样取件零重构建；Task487 血统 glslang convertSwizzle 判空守卫随源码进构建 = marker `prisma-glslang-swizzle-nullguard-rev4` 二进制在场执法，本代免二进制 cbz 补丁；GIT@7a04609 内嵌实锚，GIT@45ed759/GIT@8df5508 双消；依赖闭包 libc++_cxx23/libc++abi_cxx23/libMoltenVK 全由内置 Frameworks 伴侣对满足，MoltenVK 3378bf8d…/libc++ 对 Task469/470 代零动）；②11 月版 dev261101（9eafd764…/16507104B，Task496 内置代原字节）→ 双仓 plugins/mobilegl2611-dev261101.zip（manifest id=mobilegl2611 / rendererName="MobileGL dev261101 (iOS)" / Task487 二进制重放代 0x536AC4 cbz x1 随包保形）= 11 月代回滚通道（装载序插件件优先于内置，并存不替换）；③mobilegl2612 插件条目 + zip 双仓摘除（防复活，Task490 家法），发布器 task497_mobilegl2612_ci_publish.py 退役留档（★Task498 注记，重跑会复活条目被防复活门拦截），mobilegl2612-build.yml workflow 摘除（配方留档于脚本+worklog，zink26-build.yml 仍为模板）。
+- 版本规范兑现：MobileGL = dev261207（dev+YYMMDD 钦定形态，每次发版必改版本号）；插件仓库 MobileGL 载体版本 = dev261101 留档。
+- 门禁（电池 101→103）：新 task498_selfcheck.py（A 内置 12 月代指纹/Mach-O iOS + B 伴侣对零动 + C 双仓三态/mobilegl2611 zip 指纹与 11 月代原字节/补丁字对账/双仓字节一致/防复活 + D PROVENANCE/BuildTag/workflow 摘除/发布器退役注记）+ selftest 反向门入电池；指纹换代 16 文件（ame468 S10/task435 S4b/task470 R4/task475 C1/task479 B1/task487 A1A2C1C2/task488/task489 B3C3/task490 A1+DEV 锚/task495a C1/task495b D1/task495c A4.2-A4.3/task496a B2/task496b B2/task496c A1A2B2）：9eafd764→5d3081fa、16507104→18786176、GIT@45ed759→GIT@7a04609、dev261101→dev261207；**ame468 S2 变量面重排**（12 月上游构建 strings 实锚 79 名）：fork@8df5508 专有四旋钮（MAGMA_DISABLE_SUBGROUP/MAGMA_VMA_BLOCK_SIZE_MB/LARGE_BUFFER_ADOPT_MB/ANGLE_BACKEND）退役出反锚（启动器 setenv 留档 no-op；ESPRYT_USE_ANGLE = 上游 ANGLE 开关新形态留档），幽灵清单四名解禁（FRAMES_IN_FLIGHT/SUBGROUP_EMULATION/ITRP_FIX/MAGMA_EXTRA_SWAPCHAIN_IMAGES 已入件，Task496 判例同族）+ n1b 反向样本换现行看守名 SERVER_FRAME_STATS；index 三态门重锚（task487 A4/task489 C3/task490 A1/task476 V1：renderers = [mobileglues, zink26, mobilegl2611] + updated 2026-12-08——Task497 上架时这三门静默红，本轮一并修复）；task497_selfcheck 重写为退役执法（workflow 摘除 + 发布器留档自洽 + mobilegl2611 双仓态 + 内置 12 月代锚，51 门绿）；BuildTag 重锚 `Task498 · 2026-12-08`（30 文件代际清扫 + PPT 标注 TASK498 在场，task494 E5/F1 同步）；PROVENANCE Task498 代条目（对调事实链/伴侣对零动/门禁清单/装机锚点）。
+- 装机复验锚点（BuildTag = Task498 · 2026-12-08）：①设置→关于版本行 = Task498 · 2026-12-08；②MobileGL 会话（内置）首启日志 `[JavaLauncher] Task487: glslang guard generation reset -- marker dylibSha=… vs active=5d3081fae448eff9`（新代自动复位）+ DirectVulkan 会话不段错误（源码级守卫代）；③渲染器仓库页可见「MobileGL（11 月版 dev261101）」回滚档可安装（安装后按装载序优先 = 11 月行为复活，卸载即回 12 月内置）；④mobilegl2612 条目不再出现在官方仓库；⑤zink26/MobileGlues 会话不受扰动（MoltenVK/libc++ 伴侣对零动）。
+
+## Task499 —— 版本隔离消费链复活（影子根 symlink 桥）+ 隔离开关真键纠偏（general.）+ 版本详情页 iPad 包拢 + 主页详情死入口修复（电池 103→103 全绿保形）
+
+- 病历（用户三连 + 截图 IMG_0854，Typing9923[1.21.11]-V4.0-4.0 / MC 1.21.11 · Fabric / iPad 深色 LiveContainer）：①「UI自适应有问题」（版本详情页 iPad 横屏空旷：头卡全宽细长条 + 左轨贴屏缘 + 内容列 720 帽悬空居中，两侧大留白）；②「版本隔离点开就被关闭了」（开关从未落盘，任何重建按"读不到=NO"回显）；③「模组明明有，但是启动都不见了」（Task371 模组页多根联合扫描显示版本目录 jar，Task484 单根化后启动链只读主根 mods = UI 读 A∪B 启动只读 A，Task484 一次性上提门封后新落盘版本目录 jar 永不上提）。
+- 根修（A 线·隔离开关真键纠偏，用户复诉实锤闭环）：**注册物理位于 PLPreferences if(global) 块 general 字典（真键路径 = general.versionIsolation），Task496 误判"注册在 internal 子字典"把读写换到 internal.versionIsolation = 换到不存在的键：Setter 静默丢弃（PLPreferences setObject: L741 静默 return NO）+ Getter 恒 NO——Task496 的修复一刀没打中真键，bug 原样保留**。三刀：①ZL2SettingPages ame473 开关行读写换 general.versionIsolation（ame499_isoKey 常量）+ **回读校验**（Task494-r1 判例/刘海屏开关正面教材：写成功 `[Task499-A] … readback OK`，写被拒当场落 `write REJECTED` 不再假报 persisted）；②ZL2GamePath globalIsolationDefault 读侧同刀（Task473 裸键版→Task496 internal.版→Task499 general.版终定谳）；③PLPreferences 注册处病灶注记纠偏（注册位置实锚声明）。
+- 根修（B 线·隔离消费链复活 = Task484 退役的反面收口，"模组启动不见"收口）：**影子根（symlink 桥）隔离**——`<root>/.prisma_isolated/<vid>/`：①桥接三件 versions/libraries/assets → 主根同名目录（gameDir 直接含 versions/ = FML 12 game locator 口径满足，Task483 x9rnO7v "versions/versions 嵌套 → game locator failed → exit(1)" 死穴**结构性消除**而非重蹈；影子根在 versions/ 树外 = 零符号链接环路）；②版本轴 payload mods/saves/config/resourcepacks/shaderpacks/texturepacks/screenshots → versions/<vid>/<item>（目标目录确保存在 = 悬空链接零容忍）= 版本夹即 .minecraft（ZL2 上游语义）；③logs/crash-reports 影子根内真实目录；**播种步**（clonefile 同卷 APFS COW 秒级零占用，EXDEV 回落 copyItemAtPath）：主根 payload 缺项才克隆进版本目录，**已存在绝不覆盖**（用户搁浅 jar 原地保形 = 病历③实锚直修；显式空目录不重播 = 用户清空意图尊重）。消费链四点：ZL2GamePath gameDirForProfile ③ 分支（隔离激活且版本实体在盘 → 影子根，实例自定义路径优先级不变）+ JavaLauncher Task499 块（播种→建链→setenv POJAV_GAME_DIR=影子根→日志锚，置于 Task287 别名块后/Task481 定位根发布前——ame481 对影子根扫 versions/ 链接命中真实根，AME_VERSION_ROOT 恒真实数据根；env 与 cwd/user.dir/gameDir 恒同源 = Task428 判例 N+27 口径；Tools.java DIR_GAME_NEW 静态捕获于 JVM 类初始化晚于本 setenv）+ ame97 chdir/Fabric Knot mods 发现/cwd 同链 + Task371 扫描根与影子根 mods 同物理目录（文件名去重不双列）。启动链下游全通自证：ame225 healMissingAssets（候选族经影子根链接解析）/ame471 stringByResolvingSymlinksInPath 真实根/ame158 影子根 libraries 桥/ame87/287 mods 改名落版本目录物理件（UI 可见）。防回归面：ame499_isolationActiveForVersion 幽灵版本不建影子（防 .prisma_isolated 垃圾累积）+ vid "/" 穿透防御 + ensureSymlink 真实文件/目录绝不摘除（Task493/P2-8 判例）+ 非隔离版本 Task484 flat 日志锚原样（行为零漂移）。
+- 根修（C 线·版本详情页 iPad 自适应 + 主页死入口）：①页级包拢 guide（UILayoutGuide，≤1120 居中，999 等式窄屏撑满）——头卡/左轨/内容三段全锚 guide：iPad 横屏整页构图居中收拢（头卡不再 1300pt+ 细长条、完成钮不再钉极右角、左轨不再贴屏缘），iPhone guide 撑满 = 行为零漂移，旋转自适应无需 viewWillTransitionToSize 手算；②内容帽 720→860（ZL2VersionPages 骨架，MD3 阅读舒适区，iPhone fill 等式主导零漂移）；③主页「打开版本详情」死入口修复（ZL2ShellViewController ame_openVersionDetail：ame_currentNav 主页不包 nav 返 nil 旧实现静默 return → nav 缺席时全屏模态呈现，ameV13_finish pop/dismiss 双路天然兼容）。
+- 门禁（电池 103→103 ALL GREEN 保形 + 环境修复）：task496a A1-A3 重锚（Task499 纠偏病历双代注记 + ame499_isoKey 锚 + general. 读侧锚）/ task473 A6 重锚（general. 前缀 + setPrefBool(ame499_isoKey, on)）；**代际清扫 32 文件**（27 文件全形 `Task498 · 2026-12-08`→Task499 + 5 文件前缀/进代门 task475 C3/task476 p3+S3 变异源/task477 D1/task478/ame468 S 门）+ task498_selfcheck D1 PROVENANCE 代条目换代（Task499 条目 = MobileGL 本体零动轮声明）+ BuildTag 重锚 `Task499 · 2026-12-08`（task439 锚门绿）；ame365 浅克隆边界再修（本工作区重克隆 depth=100 触发 C1 留档对账红，deepen=500 后 30/30 绿——Task498-r3 同族环境预存，代码零改动）；括号平衡抽查（9 触面文件，JavaLauncher ±1 伪差 = HEAD 既有，本轮新增 3 对全平衡）。电池 103/103 ALL GREEN。
+- 装机复验锚点（BuildTag = Task499 · 2026-12-08）：①设置→关于版本行 = Task499 · 2026-12-08；②设置→版本隔离：默认开、手动关→重启仍 OFF、手动开→重启仍 ON（general.versionIsolation 真键落盘 + 回读校验日志 `[Task499-A] … readback OK`，"点开就被关闭"根除）；③隔离开启版本（全局档默认 ON = 全部版本）启动日志 `[Task499] isolated shadow created: …/.prisma_isolated/<vid> (vid=…, seeded=N)` + `[JavaLauncher] Task499: gameDir = … (isolated-shadow vid=… root=…)`——版本目录里搁浅的 jar 原地复活（不搬家），Fabric 1.21.11 模组满员加载；版本目录空缺项自动从主根克隆（clonefile 秒级）；④模组管理页 = 启动读取面同源（下载落版本目录 mods，扫描含版本目录根），"模组明明有启动不见"双面收口；⑤非隔离版本（三态 DISABLE）保持 `[JavaLauncher] Task484: gameDir = … (flat-single-root vid=…)` 行为零漂移；⑥iPad 版本详情页：头卡/左轨/内容居中包拢构图 + 内容列 860 帽，两侧不再大留白；⑦主页长按版本卡「打开版本详情」可达（模态全屏，完成钮可退）。
+
+## Task500 —— Iris/renderpearl GpuTexture glId 桥 agent（PW2Cduc 启动崩溃根修）+ UI 全局越界自愈网 + 两页滚动结构手术（电池 103→105）
+
+- 病历（用户三连 + 日志 https://mclo.gs/PW2Cduc + 截图 IMG_0856/IMG_0858）：①「游戏启动崩溃」（NeoForge 26.3.0.51-beta 整合包 Initializing game 阶段 `java.lang.NoSuchMethodError: 'int com.mojang.renderpearl.api.textures.GpuTexture.iris$getGlId()'`——调用点 = Iris mixin `texture.MixinAbstractTexture` 注入进 AbstractTexture.getTexture 的 handler，该方法本应由 Iris 自己的 GpuTexture mixin 注入，在 iOS JVM + MobileGL 渲染底座环境该 mixin 链断裂缺席，字体纹理烘焙链 FontTexture.add←GlyphStitcher←FontSet.reload←FontManager.<init> 崩溃）；②「请把版本隔离默认开启」（复核：Task496-B 注册默认 @YES + Task499-A general.versionIsolation 真键 + 回读校验三处在位，PW2Cduc 日志 `[JavaLauncher] Task499: gameDir = …/.prisma_isolated/26.3-neoforge-… (isolated-shadow …)` 实证用户当前构建隔离已生效且模组满员——本项零改码，收口复诉）；③「一些界面实在是离谱。我们能不能全局只要有UI超出边界都可以上下滑动」（IMG_0856 下载详情页：headerCard→filterPanel→tableView.bottom=view.bottom 全 required 链在矮窗口断链，版本列表顶出视口不可达且整页无滚动；IMG_0858 版本详情页为 Task499-C 修复前旧构建截图，HEAD 容器页底部全钉 safe.bottom + 轨/子页自滚不复现）。
+- 根修（A 线·irisbridge agent，Task263 ShowdownAgent 模板镜像）：新建 `JavaApp/src/irisbridge_agent/com/prisma/irisbridge/{IrisBridgeAgent,IrisBridge}.java`——premain ClassFileTransformer 按 FQCN 单类门控 `com/mojang/renderpearl/api/textures/GpuTexture`，在该类首次 define 前补 `public int iris$getGlId()` 桥方法（ASM relocated 内嵌 com/prisma/shaded + COMPUTE_MAXS 直连体三指令 ALOAD 0/INVOKESTATIC IrisBridge.glId/IRETURN——无分支无帧，showdown 同哲学；桥描述符引 java/lang/Object 零游戏类型依赖，FML/Knot 双 loader 形态通吃）。IrisBridge.glId 反射查 GL id：类层级 ≤8 深度扫 int/long 字段（名含 "gl" 优先 → id/textureId/handle/texture 次选），命中 Field 缓存（MISS 同缓存防每帧反射），**任何异常全吞回落 0**（Iris 纹理绑定降级默认纹理，崩溃面就此关闭）；GpuTexture 为接口时按 default method 形态注入（ACC_PUBLIC 无 ABSTRACT + 方法体），类上已存在 `iris$getGlId()I` 幂等跳过（未来 Iris 自带/上游修复自动让位）；transform 抛错返回 null 回退原始字节绝不阻断类加载；非 26.x 会话该类永不加载 = 零匹配 no-op（patchsvc 无条件注入先例）。配套：manifest 双键（Premain/Agent-Class）+ JavaApp/Makefile jar 规则（ASM relocated 内嵌防 Fabric Knot "duplicate ASM" 拒启，Task263 判例）+ 根 Makefile libs/ 携带（-cp 收集判例 Task341/465）+ JavaLauncher.m showdown 块后注册（存在性守卫 + `[JavaLauncher] Task500-A: irisbridge agent enabled` 装机锚）。
+- 根修（B 线·全局越界自愈网 + 两页结构手术，用户钦定「全局只要有UI超出边界都可以上下滑动」）：①**全局网** = UIKit+hook.m `init_hookUIKitConstructor` viewDidLayoutSubviews 交换点（Task237/275 判例同址）+ `UIViewController(Ame500OverflowNet)` 分类：ZL2 页族（类名前缀门控 + 页面自身非滚动容器）"直接子视图相对 view.bounds 竖向越界 >24pt（连续两轮布局确认防瞬时态）+ 页内无高覆盖滚动容器（≥70% 页高）" → 把直接子视图整体迁入新建竖向 UIScrollView 并按快照重建 root 级约束（端点映射：root/根 guide/nil → contentLayoutGuide【sv 钉 safeArea 原点重合语义保形】、迁移 child 与深代对端保持原 item、**toItem nil 常量尺寸约束保持 nil+notAnAttribute 防 NSInvalidArgumentException**），幂等 associated object 一次性标记；已自滚页只落一次 `overflow sighted` 取证日志（哪页还在越界的官方台账）；未触发页每轮布局仅付 O(直接子视图数) 门控成本，SurfaceViewController/系统 VC 零触碰。②**ZL2VersionListPage**（IMG_0856 病历直修）：顶部滚动区 `_topScroll/_topContent`（头卡+筛选面板宿主，hug@996 视口够高恰包内容零多余滚动、矮窗内容内部滚动）+ 列表钉底永不消失（`≥120pt` 软下限 @997 挤压时让位）——全 required 链任何视口恒可满足。③**ZL2AssetSearchViewController** 同构手术：右栏筛选面板 `_panelScroll/_panelContent`（hug@996 + bottom-fill@995，面板内容矮窗内部滚动）+ 300pt 宽约束迁滚动区 + `ame_setFilterPanelVisible` 面板隐藏同步宿主显隐（收藏页/窄屏零残留）。④审计台账换代：ZL2SearchIdViewController.m ★Task500-B 第三轮条目（两页【需修→已修】+ 全局兜底网注记）。
+- 门禁（电池 103→**105**）：task500_selfcheck 20 门（A 线 irisbridge 九门：类名门控/重定位纪律无裸 org.objectweb/桥实现吞异常回落 0/manifest 双键/Makefile 内嵌/根 Makefile 携带/JavaLauncher 注册/幂等+接口形态/失败回退；B 线 UI 七门：两页滚动区锚 + hug/让位优先级 + 显隐同步 + 自愈网交换点/幂等/口径 + 审计台账；C 线代际四门）+ selftest 反向门 3 探针（类名门控变异/hug 优先级变异/BuildTag 翻旧代 → 全部必红 ✓）；**代际清扫 33 文件**（scripts 全形 `Task499 · 2026-12-08`→Task500 + BuildTag.h + 前缀形态 + task476 S3/task491 C1 变异源随代顺延；worklog 历史段/历代 sweep 留档/PROVENANCE 历史条目禁扫）+ PROVENANCE 追加 Task500 零动轮条目（dev261207/5d3081fa 指纹留档 + Task499 历史条目原样）+ BuildTag 重锚 `Task500 · 2026-12-08`（task439 锚门绿）；括号平衡审计 4 触面全平衡。电池 **105/105 ALL GREEN**。
+- 装机复验锚点（BuildTag = Task500 · 2026-12-08）：①Iris 整合包（NeoForge 26.3）会话日志必现 `[JavaLauncher] Task500-A: irisbridge agent enabled (GpuTexture glId bridge armed)` + `[Task500-A] irisbridge-agent armed (...)`，命中行 `[Task500-A] iris bridge: injected iris$getGlId() -> com.mojang.renderpearl.api.textures.GpuTexture (interface=…)`——Initializing game NoSuchMethodError 崩溃消失、字体纹理正常烘焙（若着色器纹理视觉降级属预期回落路径，桥已把 id 反射到 RenderPearl GL impl 的 glId 字段）；②启动器任意会话日志 `[Task500-B] global overflow self-heal net installed (...)` 在场；③macOS 可调矮窗口/窄视口：下载详情页头卡+筛选可上下滚动、版本列表恒在场（≥120pt）；搜索页右栏筛选面板矮窗可滚、收藏页/窄屏面板列零残留；④任何 ZL2 静态页内容越界 → 自动获得竖向滚动（日志 `overflow self-heal: … wrapped`），已自滚页越界仅落 sighting 日志待逐页手术；⑤版本隔离三态行为零漂移（Task499 收口项本轮零改码复诉确认）。
+
+## Task501 —— 双 agent 内嵌 ASM 9.7→9.11.1（Java 25 major 69 实锤修复，Iris 崩溃回归根修）+ 自愈网 Task501-B 口径升级（逐块自滚判定 + 遮挡探针）（电池 105→107）
+
+- 病历（用户复诊 + 日志 https://mclo.gs/Seg1BMv + 口述「还有一些地方还是滑动不了，因为有一个板块没有自适应给屏幕全占了，但是滑动区域分成了2块下面那块因为被上面那个异常挡住了导致无法滑动」）：①**Iris 崩溃回归实锤**——L681 `[Task500-A] iris bridge FAILED for com/mojang/renderpearl/api/textures/GpuTexture (original bytes kept): java.lang.IllegalArgumentException: Unsupported class file major version 69`，L1000 `NoSuchMethodError: 'int com.mojang.renderpearl.api.textures.GpuTexture.iris$getGlId()'` 全文回归（=PW2Cduc 原始崩溃）；②用户报的是此前会话浏览的启动器页面（Seg1BMv 只覆盖 23:37:20 启动→23:37:38 崩一局，零 UI 导航、零 sighting/wrap 行 = 本轮定谳「日志无 UI 证据」），口述形态 = 「上板块占满屏幕（没自适应）+ 滑动区两块 + 下块被上块挡住」——兄弟**重叠**病理（零越界），Task500-B 原口径（仅测竖向越界）对此零感知。
+- 根修（A 线·ASM 9.7→9.11.1，Task501-A）：**根因 = ASM 9.7 支持上限 Java 23（major 67），MC 26.3 类文件 = Java 25（major 69）**——transformer 解析当场拒绝 → 桥未注入。判例：ASM 9.8 起支持 Java 25（asm.ow2.io/versions.html：9.8 = new Opcodes.V25 constant for Java 25；Graal issue #12723 同锚），本轮取 **9.11.1**（2026-10-17 最新，支持至 Java 28，余量覆盖未来 MC 升代）。**showdown_agent（Task263）同吃同款 ClassReader(classfileBuffer) 路径，同轮升级**（其注记「major 65 安全」已过时）。落盘家法（task500r2 判例延续）：Makefile 一律 python 字节手术、Edit 工具禁用——scripts/task501_asm_upgrade.py（jar 引用行 ×2 + showdown/irisbridge 注记段换代 + TAB 血统校验继承：diff 对 4f91d6fb 基线 tab 损坏对 = 0）；JavaApp/libs/asm/：asm-9.11.1.jar（Maven Central 原包）+ asm-9.11.1-relocated.jar（等长重定位 org/objectweb/asm ↔ com/prisma/shaded 17 字节，task263_relocate_asm.py 重放：40/42 entries，self-verify OK，ClassReader major=49）入库，asm-9.7 双 jar 退役出库；javac -cp = libs/* wildcard（JavaApp/Makefile L17）自动收编。
+- 根修（B 线·自愈网 Task501-B 口径升级，UIKit+hook.m）：①**包裹判据精化**——原「高覆盖滚动容器 ≥70% 页高」整页一刀切 → **逐越界块自滚判定** `ame500_childSelfScrolls`（越界直接子视图子树内含 ≥60% 自高且 ≥120pt 的滚动容器 = 自滚可达不动；存在任何不自滚的越界块 → 整页 wrap；全部自滚 → sighting）。数学复核：VersionListPage 两块（_topScroll hug@996 + _tableView 钉底）经 tableMin@997 隐式帽永不可能上块盖下块——用户病理页不在我两页手术对象内，属其他页。②**遮挡探针（log-only）** `ame500_coverProbe`——descendant 滚动容器（≥120pt、可见）被 z 序更晚兄弟子树遮盖 ≥60%（convertRect 同空间 + CGRectIntersection 面积比，同子树包含关系豁免）= 用户病历形态 → `covered-scroll sighted`（页类名 + 滚动容器几何 + 遮盖者几何 + 遮盖率）一次取证；wrap 不解遮挡（重叠约束迁入 content 依旧重叠）故不动结构，下轮日志直接点名哪页哪块。③**页面族放宽** ZL2 → ZL2/PL 双前缀（钦定口径是「全局」；PL 家族进度页同吃；自滚判定 + 幂等 + 异常吞咽三保险）。④sighting 台账升级：逐块 `类名(y=h=ov=self-scroll/NO-scroll)` = 哪页哪块不可达的官方台账。⑤装机安装锚换代：`[Task500-B] global overflow self-heal net installed (ZL2/PL pages: per-child overflow wrap fallback + covered-scroll probe, Task501-B)`（B3 门锚前缀字面保形）。
+- 门禁（电池 105→**107**）：task501_selfcheck **18 门**（A 线八门：双规则 jar 引用/旧版清零/jar 血统在库退役/重定位完整性 zip 级校验/ClassReader major ≤ 52/双 agent shaded 导入纪律/字节手术本体留档/病历锚注记；B 线六门：逐块自滚判定/遮挡探针/装机锚换代/台账升级/双前缀放宽/旧口径零残留；C 线四门）+ selftest 三探针（BuildTag 翻旧代/电池摘行/探针字面量在场性）；task500_selfcheck A5（asm-9.7 → 9.11.1 锚）+ B3.1（0.7/overflow<=24 旧锚 → 新口径锚）随代同步；**代际清扫 33 文件** `Task500 · 2026-12-08` → `Task501 · 2026-12-09`（★换代日期取 12-09：全形字面量含日期 = 各代门 C3 残留扫描天然按代隔离，Task501 文件携带的 Task500 负锚字面量不被 task500 C3 误扫；sweep 本体/worklog 历史段/PROVENANCE 历史条目/task500r2 留档禁扫）+ PROVENANCE 追加 Task501 零动轮条目（dev261207/5d3081fa 指纹留档 + Task500 历史条目原样）+ BuildTag 重锚 `Task501 · 2026-12-09`（task439 锚门口径：git log 最大 Task ±1）。
+- 装机复验锚点（BuildTag = Task501 · 2026-12-09）：①Iris 整合包会话日志 `[Task500-A] iris bridge: injected iris$getGlId() -> ...` 必现，`FAILED`/`Unsupported class file major version 69` 行消失 = 本轮定谳，Initializing game 崩溃消失；②启动器日志 `[Task500-B] global overflow self-heal net installed (ZL2/PL pages: per-child overflow wrap fallback + covered-scroll probe, Task501-B)`；③**病理页取证**——若仍有「上板块挡住下板块」页，日志必现 `[Task501-B] covered-scroll sighted: <页类名> scroll=(y=… h=… w=…) covered NN% by sibling <类名>=(y=… h=…)`——把该行整段发回 = 逐页手术靶点一击定谳；不自滚越界页自动 wrap（`overflow self-heal: … wrapped`）；自滚页越界落 `overflow sighted (... children: <逐块判定>)` 台账。
+
+## Task502 —— 版本详情页头卡自高 hug@996（IMG_0854/Zp77dRj「还有UI问题没有修好过」根修）+ 自愈网饿死探针（电池 107→109）
+
+- 病历（用户复诊 + 截图 IMG_0854 + 日志 https://mclo.gs/Zp77dRj，commit ff50b36 构建）：版本详情页（实例 Typing9923[1.21.11]-V4.0-4.0 / MC 1.21.11 · Fabric）头卡整屏拉满——iconBg（加载器图标）与「完成」钮双双落到屏幕中线，左轨 9 项（概览/配置/修改版本/模组/存档/资源包/光影/截图/服务器）与全部子页不可达，页底只剩被压扁的 sliver；口述「还有UI问题没有修好过」。定谳链：①头卡约束集只有 top/leading/trailing 三面钉 + textStack.bottom ≤ card.bottom-12 一条 required 不等式（纯下限），**自高完全悬空任引擎解**——Task499-C 只修了宽度包拢（pageGuide ≤1120 居中），高度维度从未收口 = 「没有修好过」实锚；②轨列/内容容器 top 钉头卡底 + bottom 钉安全区底（双端 required）→ 头卡拉满时被压成 ~0pt 全灭；③**整页不出界**（头卡恰好在 bounds 内撑满）→ 自愈网 Task500-B（越界 >24pt 口径）+ Task501-B（遮挡探针：滚动容器 ≥120pt 才认，railScroll 已被压到 <120pt）**双口径零感知**，Zp77dRj 全文 11207 行零 sighting/wrap 行 = 日志取证面三连盲区实锤。
+- 根修（A 线·头卡自高 hug@996，ZL2VersionDetailViewController.m）：等式 `_headerCard.bottomAnchor == textStack.bottomAnchor + 12` **@996**（Task500 滚动区 hug 家法同款优先级）钉头卡 = 文本栈高 + 上下 12pt（~86pt 单行卡，iPad/窄屏/动态字体全自适应）；required ≤ 原样保留兜底（等式恒蕴含不等式，零冲突面）；iconBg/doneButton centerY 回归卡内中线（Task499-C 构图原意复现）。
+- 根修（B 线·自愈网饿死探针，UIKit+hook.m ★Task502-B ③ log-only）：新病理类「胖块不出界、兄弟被挤死」通用取证——判据 = 胖块（≥85% 页高、自身非滚动容器、完整在界内：y ≥ -24 且 y+h ≤ view.h+24，越界形态归 Task500-B 管辖）+ 可见饿死兄弟（<24pt 且是滚动容器或带子视图；发丝分隔线/纯占位 UIView 豁免）→ `[Task502-B] starved-stack sighted: <页类名> fat=(y/h/N%page) starved=(h/subs)` 一次取证（每页类一次，独立轮次计数 kAme502ArmedKey 跳过首布局瞬时态）。wrap 不解饿死（迁移不改胖块自高），hug 结构修复留逐页手术（本页即首轮手术对象）——Task501-B 遮挡探针「log-only 取证、结构留逐页」同款口径。装机安装锚换代：`...covered-scroll probe, Task501-B + starved-stack probe, Task502-B)`（task501 B3 门锚字面保形）。
+- 审计台账：ZL2SearchIdViewController.m ★Task502-B 第四轮条目（本页【需修→已修】+ 网扩口径注记）。
+- 门禁（电池 107→**109**）：task502_selfcheck **12 门**（A 页面手术三门：hug 等式+996/required 兜底保形/病历锚；B 探针五门：定义+调用+独立轮次/sighting 锚/判据四件套/log-only 执法（探针体切片零 activateConstraints 零 wrap）/装机锚换代+前代字面保形；C 代际四门）+ selftest 三探针全红 ✓；**代际清扫 35 文件** `Task501 · 2026-12-09` → `Task502 · 2026-12-09`（FILES_TAG 相对 Task501 轮新增 task501_selfcheck.py 前代门靶值顺延）+ **sweep 单引号前缀形态补漏**（task501_selfcheck P1 变异源 = 双引号前缀形态，原单引号对零命中 → 源/靶双顺延对落盘 = 重放型同态；task500_selfcheck 全形变异不受扰）+ PROVENANCE 追加 Task502 零动轮条目（dev261207/5d3081fa 指纹留档）+ BuildTag 重锚 `Task502 · 2026-12-09`；括号平衡审计三触面（版本详情/hook/台账）全平衡；task501/task500 selfcheck 随代复验 18/20 门绿。电池 **109/109 ALL GREEN**（ame365 浅克隆边界 deepen=500 环境修复，代码零改动，Task498-r3/499 判例同族）。
+- 装机复验锚点（BuildTag = Task502 · 2026-12-09）：①版本详情页：头卡恢复单行卡形态（图标/实例名/最后游玩/MC 版本·加载器/完成钮一行卡内归位），左轨 9 项与右侧子页（概览/配置/修改版本/模组/存档/资源包/光影/截图/服务器）全部可达；②启动器日志 `[Task500-B] global overflow self-heal net installed (ZL2/PL pages: per-child overflow wrap fallback + covered-scroll probe, Task501-B + starved-stack probe, Task502-B)`；③若他页仍有「板块占满屏幕挤死兄弟」形态，日志必现 `[Task502-B] starved-stack sighted: <页类名> fat=… starved=…` = 下轮 hug 手术靶点一击定谳；④越界/遮挡两口径行为零漂移（Task500-B wrap / Task501-B sighting 原样）。
+
+## Task503 —— 匿名信息收集系统（IndieFeedback 通道）+ i18n 终检（53 语全谱 vi 满员）+ 二代 1.0 正式版发布链（电池 109→111）
+
+- 病历/需求（用户指令原文「最后再检查一下（特别是国际化语言支持，越南语等也挺重要的）。我们发2代1.0正式版，并调整1代公告，双语提示2代正式发布。还有搞一个匿名信息收集系统，记得在欢迎界面和设置要搞个关闭选项，但是默认开启，我们要匿名收集设置项，还有环境还有语言，还有各种崩溃记录，通过IndieFeedback」）：①i18n 终检（越南语优先）；②匿名信息收集系统（IndieFeedback 通道，默认开 + 欢迎页/设置双关闭入口）；③二代 1.0 正式版发布 + 一代公告双语提示。
+- i18n 终检结论（零改码）：53 语 .lproj 全谱在库（vi 4392 键 = 与 en 同级满员非缺位），localize() 显式语言四级抢救链（目标表→en→zh-Hans→zh-CN→UIKit）在位（Task430 判例延续）；本轮新增 ame503.telemetry.* 四键直落 17 主要语言表（en/zh-Hans/zh-Hant/zh-CN/vi/ja/ko/ru/fr/de/es/pt-BR/ar/th/id/tr/it），其余 36 表经兜底链回落 en，键集一致性门（verify255/task191）全绿。
+- 根修（A 线·AmeTelemetry 模块，Natives/AmeTelemetry.h/.m 新建 + CMakeLists 注册）：IndieFeedback 匿名上报——四面采集①设置项白名单（kAme503NumKeys 21 键布尔/数值档位 + kAme503StrKeys 2 键语言档短字符串；无枚举无泛扫 = API 密钥/账号/路径结构性不入表）②环境（utsname.machine 机型码/iOS 版本/物理内存 MB）③语言（app_language 覆盖档 + 系统语言前 3）④崩溃（JVM hs_err 经 CrashAnalyzer 结构化摘要 signal/isOOM/blamedRenderer/problematicFrame 原文不出站 + ObjC fatal_trace.txt 增量偏移读取段式解析 reason 行）；匿名面 = 随机 UUID（NSUserDefaults 自持，与账号零关联）+ ame503_sanitize POJAV_HOME 前缀打码；发送闸门 ame503_isEnabled（postJSON 首行读键，用户随时关 = 停发）+ 关闭态队列清空（回溯尊重 opt-out）；离线队列 POJAV_HOME/telemetry_queue/ ≤20 份先进先出；bootstrap 异步 utility 队列（崩溃回填 ≤3 份/轮 → 会话 ping → 队列重发）全 @try 吞咽永不阻塞启动链；令牌 containment = 令牌字面量全仓唯一 AmeTelemetry.m（selfcheck A2 门执法，头文件注释亦不携带）；Bearer + X-IndieFeedback-Token 双头兼容；端点 = kAme503Endpoint 单常量位（服务端路径如有出入只改一行）。
+- 根修（B 线·开关双面接线）：①PLPreferences 注册 general.telemetry_enabled 默认 @YES（Task428 家法 + Task503 注记锚）；②欢迎⑥完成页开关卡（ame503_card 标题/说明/UISwitch 约束链 + ame503_telemetryToggled live persist + 回读校验 Task494-r1 判例）；③设置→通用→隐私与诊断组（ame503_telGroup 开关行同键读写 + readback，与欢迎页互为镜像）；④main.m 启动链 loadPreferences 之后 [AmeTelemetry ame503_bootstrap] 一次性调用。
+- 根修（C 线·发布链）：①Info.plist CFBundleShortVersionString/CFBundleVersion = 1.0.0（现值即 1.0 正式版语义，零改码）；②公告墙 v1-0-official-2026-12-09 双语入库（根 announcements.json 精简至 6 条口径保形——v5-1-0-release-2026-09-19 过气条目退役让位 + website/src/data 同步入库）；③BuildTag 代际 Task503 · 2026-12-09（sweep 36 文件）；④一代公告双语另发（gen-1 announcements.json + v7.0 发行版体双语「二代 1.0 正式发布」提示）。
+- 门禁（电池 109→111）：task503_selfcheck 16 门（A 模块七门：三件套/令牌 containment/服务契约/白名单纪律/发送闸门/匿名面/崩溃回填 + B 接线五门：注册/欢迎卡/设置组/启动链/双面同键 + C 代际四门：i18n 四键五表/公告双面/BuildTag/电池扩行）+ selftest 三探针全红 ✓；代际清扫 36 文件 + PROVENANCE 追加 Task503 零动轮条目；verify255 公告 6 条口径保形（退役 v5-1-0 让位 1.0 公告）。电池 111/111 ALL GREEN。
+- 装机复验锚点（BuildTag = Task503 · 2026-12-09）：①启动日志 `[Task503] telemetry bootstrap done (crashes=N, session=sent|queued)`（离线 = queued 下轮重发）；②欢迎向导完成页 = 匿名数据收集开关卡（默认开，说明文案含关闭路径）；③设置→通用→隐私与诊断 = 同款开关，切换落 `[Task503] telemetry pref -> x (persisted, general. key, readback OK)`；④关闭后重启 = `[Task503] telemetry disabled by user -- idle (queue purged)`（零网络外发）；⑤崩溃（hs_err/fatal_trace）后下次启动自动回填 ≤3 份 `[Task503] telemetry post -> HTTP 200 OK`；⑥语言切越南语 = 完成/设置新文案全越语（vi 表直落，其余界面既有翻译满员不变）。
+
+## Task504 —— 网站正式版口径 + 双仓 README（一代停止维护/二代 1.0）+ 一代公告双语置顶 + 遥测后端接通（Worker+D1）+ 后台分析台 v2 + 1.0.0 资产换新（电池 111→113）
+
+- 病历（用户指令原文两连）：「为什么网站还是显示公测，好有这个匿名收集系统的后台怎么进去。还有更新一下2个仓库的readme，特别是1代要说明不维护了，去二代」；「继续。记得更新1.0正式版的包。还有匿名收集系统太低级了，各种数据难分析，不美观，还有设置密码（值不落盘），记得测试一下收集功能正不正常」。
+- 根修（A 线·遥测后端接通）：Task503 占位端点 indiefeedback.com 实为 404 不存在（用户所给 cfat_ 令牌实为 Cloudflare Account API Token 格式——账户级部署凭证，非上报通道凭证）。真后端 = 用户 Cloudflare 账户 Worker「indie-feedback」+ D1 库 indie-feedback-db + 自定义域 feedback.mysv.dpdns.org（Zone Workers Route 挂载）；客户端 kAme503Endpoint 切 /ingest + 专用上报令牌换发（cfat_ 退役出客户端面绝不随 IPA 分发；后台密钥仅存 Cloudflare secret_text 绑定）；Worker 源码随仓存档 scripts/telemetry_worker/worker.js（task503_selfcheck A2 令牌 containment 门保形）。
+- 根修（B 线·后台分析台 v2，用户钦定「太低级难分析不美观」）：worker.js 整页重构——深色玻璃拟态零 CDN 依赖单文件（KPI 五卡：总量/独立设备/会话/崩溃/近24h；上报时间线 session/crash 双色柱；设备机型/系统版本/语言分布/启动器版本四分布条；崩溃分型卡 kind/信号/OOM/渲染器归因；设置画像卡白名单档位群体开关率与数值均值；原始记录折叠表 + 全量 CSV/JSON 一键导出）；鉴权 ?key= 或 Bearer 双路；days 统计窗口 1..365。
+- 根修（C 线·ingest 崩溃字段保全实锤修复）：v1 白名单仅收 type/appVersion/appBuild/anonId/ts/environment/language/settings/crash/extra 十键——客户端 crash 事件的顶层 kind/signal/isOOM/blamedRenderer/problematicFrame(/file/header/reason) 整段被丢（crash 列恒空 = 崩溃分型无数据）；v2 起 crash 事件结构化字段收敛进 crash 列 JSON + schema 自举（CREATE TABLE IF NOT EXISTS events + received_at/type 双索引，每 isolate 一次）空库开箱即用。
+- 根修（D 线·发布收尾）：①网站 hero 正式版口径（Beta/公测退役 → 正式版 1.0 正式发布 + JS Beta 后缀退役 + 兜底标签 v1.0.0）+ 下载链真名对齐（v1.0.0 资产为固定名 com.prisma-devs.prisma2-ios.ipa / -trollstore.tipa，原 JS 拼版本号名 = 下载按钮 404 实锤修复）；②双仓 README（二代 v1.0 发布段 + shields/Releases/Actions/Fork 谱系全锚 Launcher2；一代顶部双语停止维护横幅）；③一代公告墙 gen2-1-0 双语置顶（根 + website/public 双处，旧置顶让位）。
+- 端到端实测（用户钦定「记得测试一下收集功能正不正常」，scripts/task504_e2e_test.py 18 门 ALL GREEN）：①ingest 5 事件（3 session 含越南语设备 + 2 crash）全 HTTP 200；②坏令牌 401（鉴权先于 JSON 解析门序）；③分析台密码门三态（无 key 401/错 key 401/对 key 200）+ 六区块渲染 + 载荷回读；④崩溃字段保全（kinds={hs_err,fatal_trace} + SIGSEGV (11) + isOOM）；⑤KPI total5/devs3/sessions3/crashes2；⑥CSV 导出 BOM+表头+5 行。D1 终态 = 5 条 selftest 规范行（后台可辨识，appBuild=selftest）。
+- 发布：v1.0.0 Release 三件资产原位换新（同 tag 同名 ipa/tipa/dSYM.zip，Task504 构建 = 遥测活体链上线包），CI 全绿后执行；网站 Pages 随 website/** 触发重部署。
+- 门禁（电池 111→113）：task504_selfcheck（T1 网站四门 + T2 README 五门 + T3 后端三门 + T4 代际双门 + selftest 三探针全红）；代际清扫 37 文件 → Task504 · 2026-12-09；PROVENANCE Task504 代条目（MobileGL 零动轮，dev261207/5d3081fa 指纹留档）。
+- 装机复验锚点（BuildTag = Task504 · 2026-12-09）：①启动日志 `[Task503] telemetry post -> HTTP 200 OK`（后端真通）+ `bootstrap done (crashes=N, session=sent)`；②开发者后台 = feedback.mysv.dpdns.org/admin + 后台密码（仅持有者持有，不随 IPA 分发）→ 分析台 v2 图表即现（含本机 session 行）；③欢迎完成页 / 设置→通用→隐私与诊断 关闭后重启 = `telemetry disabled by user -- idle (queue purged)`；④网站 hero = 正式版徽章 + 下载按钮直落 v1.0.0 资产（不再 404）。
+
+## Task505 —— 匿名遥测平台 v3 模块化多项目（projects/ingest_tokens 注册表 + 登录会话分析台六视图 + JSON API v1 + 接入文档 + 清理工具；电池 113→115）
+
+- 病历（用户指令原文）：「再升级一下匿名收集网站，模块化设计，也要更多功能，方便我后面接入其他项目」。
+- 根修（A 线·模块化多项目内核）：worker.js 整体换代 v3（单文件模块 Worker，M0-M10 分段）——projects(slug PK) + ingest_tokens(token PK, project, label, enabled) 双注册表；ingest 令牌→项目解析（legacy env 令牌 = prisma2 保形，表令牌按项目归属，客户端 payload 不可越权指定/伪造项目）；events 幂等迁移加列 project/app/build_tag（v2 遗留行回填 prisma2；依赖 ALTER 的 idx_events_project 排迁移后 = 遗留库自举序修复）；v2 丢弃的 app/buildTag 字段收编入列（子应用/构建谱系分析面）；默认项目 prisma2 删除保护。
+- 根修（B 线·分析台六视图，深色玻璃拟态零 CDN）：总览（KPI 七卡含全期崩溃率 + 三系列上报时间线 + 新设备/日 + 项目榜 + 四分布 + 设置画像 + 最近上报）、事件流（项目/类型/版本前缀/匿名ID/时间窗五维筛选 + 分页 + 单事件全 JSON 展开）、崩溃（kind/信号/OOM/归因渲染器/问题帧/版本聚类 + 崩溃清单展开）、设备（设备榜机型/系统/语言/首见/最近 + 单设备详情事件流与会话快照）、项目（项目卡 + 签发/吊销令牌，令牌仅创建时完整显示一次）、接入文档（三步走 + 契约字段字典 + curl/Node/Python/Swift/Java 五语言片段 + 匿名红线 + API 参考）。
+- 根修（C 线·鉴权与管理面）：后台三通道鉴权（?key= 直链 / Bearer API / 登录页 HttpOnly SameSite=Strict 会话 Cookie 7 天，Cookie 值 = ADMIN_KEY 派生 SHA-256 非原值）；管理 POST 五件套（创建项目/签发令牌/吊销令牌/删除项目/清理）；清理工具三档（selftest 前缀清除 + 按保留期清理 + 清空项目事件）。
+- 根修（D 线·JSON API v1 版本化消费面）：/api/v1/summary|events|devices|projects 四端点（鉴权同后台，令牌打码返回）——未来看板/脚本/其他项目消费面；全量 CSV/JSON 导出升级带筛选（project/type/days）。
+- 根修（E 线·活体上线）：①Cloudflare REST D1 迁移先行（注册表建表 + events 加列 + 172 行回填 prisma2，生产零中断）；②Worker API 部署（PUT scripts + DB/INGEST_TOKEN/ADMIN_KEY 三绑定保形，兼容日期 2026-01-15）；③活体 health = schema:3 · v3.0.0 · db up · projects 1。
+- 端到端实测：本地 task505_worker_harness.mjs（node:sqlite 模拟 D1 零依赖）55 断言双场景 ALL GREEN（空库自举全功能环 + v2 遗留库幂等迁移回填；含 fetch 规范 BOM 剥离实锚 → CSV 断言改原始字节 EF BB BF 验）；活体 task505_e2e_test.py 34 门 ALL GREEN（多项目接入环：建 demo505→签令牌→ingest 归属→吊销后 401→删除；登录会话；六视图；API v1；CSV 原始字节 BOM；崩溃信封 8 字段端到端保全；生产 168 纯真实数据保全——迁移时点 172 含 5 条 Task504 旧自测行，purge 后归零）；收尾 purge scope=selftest 清空全部自测行（含 Task504 旧账）= 生产库纯真实数据态。
+- 门禁（电池 113→115 ALL GREEN）：task505_selfcheck（T1 存档四门含密钥零入仓三面 legacy 令牌 8 字符前缀段分段装配防 task503 A2 全仓唯一门自伤 + T2 多项目内核五门 + T3 功能面五门 + T4 电池接线 + selftest 三探针全红）。
+- 运维锚点（BuildTag = Task504 · 2026-12-09 包零重建，客户端零改动直通 v3）：①后台 = feedback.mysv.dpdns.org/admin（登录页密码进入，或 /admin?key= 直链）→ 总览/事件流/崩溃/设备/项目/接入文档六视图；②新项目接入三步 = 项目页建项目 → 签发令牌（仅显示一次）→ 按接入文档契约 POST /ingest；③数据消费 = /api/v1/*（Bearer 后台密码）或 CSV/JSON 导出；④清理与删除集中在项目页危险区（selftest/按期/清空项目/删项目，均需确认字段）。
+- 【闭环补记 · CI 翻代实锤】run 48269058219 attempt 1：Gate battery + UI Fluent smoke 绿，Development 红 = task439_buildtag_anchor B3 anchor-behind（tag=504 < log=505）——提交 Task505 即必翻代，BuildTag 与 git log max Task 严格等号（前轮「±1 保形」判例证伪）；build failed before producing build_output.log（configure/setup 阶段门禁拦停）。翻代三件套落地：task505_anchor_sweep.py（38 文件全形/前缀/selftest 锚/双引号四形态 sweep，residual-zero）+ task504_selfcheck 前代门靶值顺延（T4-1/T4-2/S3 随代 → Task505）+ PROVENANCE Task505 零动轮条目（dev261207/5d3081fa 指纹延续留档）；worklog 本条目为 sweep 禁扫面留档。
+## Task506 —— zink26 SPV 崩溃双根修（SPIRV-Tools 55 符号内嵌 libshaderc_impl）+ 模组页 ~1min 冻结根修（播种出主线程）+ 模组串页根修（扫描隔离收口）（电池 115→117）
+
+- 病历定谳（2026-12-09 装机三连 mclo.gs/eIVBKcO / iwgaoIa / 1KFH8ep，同机同代同根）：①三份日志终局 = 同一现症 MC 26.4 `Initializing game ExceptionInInitializerError ← NullPointerException: A required function is missing: spvSoftwareVersionString`（org.lwjgl.util.shaderc.SPV$Functions.<clinit> ← PipelineValidator.validateSPIRV ← FrontendGpuDevice.createSpvModule ← loadCriticalShaders）→ exit(-1)，zink26（libOSMesa.8.dylib = Mesa 25.0.7 + MoltenVK，ZinkConfig Task283 GL floor 4.5）启动即死；②日志尾部 GlslangToSpv SIGSEGV（libMobileGL+0x52c8f0）= java-21 时代 pid 41740 旧存档重放（Task485 convertSwizzle 家族已修，非现症）；③用户同批复诉「点击模组未响应 ~1min（无模组也复现）」与「所有模组都串了」。
+- 根因（上游实证链，非猜测）：piston lwjgl-shaderc-3.4.3-mojang.jar 常量池实解——SPV$Functions 绑定 55 个 SPIRV-Tools C API 符号（spvSoftwareVersionString 打头），Configuration 键 = `org.lwjgl.shaderc.spirv_tools.libname`，默认解析到 "shaderc" 同库；Mojang 官方 natives（linux ELF nm 实证）libshaderc 静态内嵌 SPIRV-Tools 并默认导出全部 spv_*；本仓 from-source libshaderc_impl.dylib（glslang C 接口胶合，无 spirv-tools）零 spv_* 导出 → 装机绑定必崩。MC 26.4 客户端 jar 扫描实证 renderpearl 仅引用 org/lwjgl/util/shaderc/SPV 一个绑定类。
+- 根修（A 线·SPIRV-Tools C API 内嵌，Natives/spirv_tools_impl.c 新建 + 根 Makefile dep_shader_shims 链接行 python 字节手术）：55 符号逐名对照 SPV$Functions 常量池全实现——spvValidateBinary/spvValidate/spvValidateWithOptions/spvBinaryParse = 真实轻量校验器（魔数 0x07230203 + 版本 + id-bound + schema==0 + 指令流字长一致 walk + 尾部对齐；诊断 ABI 对齐上游 position×3 + char* error + bool isTextSource，MC 失败路径读 diag->error）；文本互转返错误码；选项四族不透明句柄 calloc；无共享可变全局 = 多着色器线程安全；零递归深栈 = 1MB 栈安全（Task54 32MB-hop 不涉）。本地功能验证：55 导出符号计数 + valid→0 / overrun→9 / zerowc→9 / badmagic→9 四态用例全对。JavaLauncher 钉 `-Dorg.lwjgl.shaderc.spirv_tools.libname=shaderc`（spvc libname 判例同款，对未来 LWJGL 默认漂移免疫）；libshaderc.dylib shim `-Wl,-reexport_library` 透出保全。
+- 根修（B 线·播种出主线程，ZL2GamePath.m）：Task499 ame499_prepareIsolatedShadowForVersion 收窄为纯结构（幂等建链；原内联 ame499_seedStep 与「播种在启动链」注释相悖——clonefile 跨卷失败回落 copyItemAtPath 深拷贝 saves/screenshots GB 级直落主线程 gameDirForProfile = 点模组页 ~1min 冻结，与模组数无关）；播种统一经 ame506 串行种子队列——UI 路径 `gameDirForProfile` → ame499_enqueueSeedForVersion 异步入队（per-vid 去重共享单例，4 次重复 gameDirForProfile 零开销）；启动链 JavaLauncher Task499 块 → ame499_seedNowBlockingForVersion dispatch_sync 排空（启动前 payload 必齐 + 两路互斥零竞态）；旧 API ame499_seedIsolatedPayloadForVersion 收口为阻塞门面。seedStep 扩口 = 空目录合并补种（mergeTree 逐项拷入绝不覆盖已有条目——治愈旧代 prepare ③ 先建空目录 + 新序播种空窗的双态搁浅，用户搁浅 jar 原地保形判例延续）。
+- 根修（C 线·模组串页扫描隔离收口，ModService.m）：①existingModsFolderForProfile 隔离影子 mods 缺失/悬空时【禁】回退共享根 POJAV_GAME_DIR/mods（ame499_isShadowPath 判定 return nil——共享根 = Task495-C 迁移 + 旧实例搁浅 jar 汇集地，回退即全实例串页；非隔离形态零漂移）；②ame371_scanRootsForProfile ③⑤ 补充根整段豁免（判据 = 主根 OR 解析后 gameDir 任一为影子形态，覆盖 mods 未播种 primary=nil 空窗）；③扫描根去重键改 stringByResolvingSymlinksInPath（影子 mods ↔ versions/<vid>/mods 同物理目录双扫歼灭）。UI 传参链（ameV13_childForIndex/ameV13_selectPage）复核无恙，病灶全在路径解析器。
+- 门禁（电池 115→**117** ALL GREEN）：task506_selfcheck **18 门**（A SPIRV-Tools 六门：55 符号全实现/病历锚/校验器核心/Makefile 内嵌/钉键/shim 透出保全 + B 播种队列六门：串行队列/per-vid 去重/prepare 纯结构+seedStep 三态计数/启动链 dispatch_sync/空目录合并/头文件双声明 + C 扫描收口三门 + D 代际三门）+ selftest 三探针全红 ✓；换代 sweep task506_anchor_sweep.py **39 文件**四形态（Task505 → Task506 · 2026-12-09，residual-zero）+ PROVENANCE 追加 Task506 零动轮条目（dev261207/5d3081fa 指纹延续留档）+ BuildTag 重锚 `Task506 · 2026-12-09`；spirv_tools_impl.c 本地 gcc -Wall -Wextra 零警。电池 **117/117 ALL GREEN**（task505_self T1-4 显式红 = 反向探针预期态）。
+- 装机复验锚点（BuildTag = Task506 · 2026-12-09）：①zink26（OSMesa/Zink 渲染器）启动 MC 26.4 不再 exit(-1)——原病历点 `spvSoftwareVersionString` NPE 消失（若 SPIR-V 真不合法将见 spv: error at word N 诊断行而非绑定崩溃）；②点实例详情「模组」rail = 即时进页无 ~1min 冻结（首次会短暂空列表，后台播种完成后重进即满员；日志锚 `[Task506] isolation seed(async): N payload item(s) -> versions/<vid>`）；③隔离实例模组列表 = 仅本实例（versions/<vid>/mods），不再混入共享根旧 jar；④启动链日志 `[Task506] isolation seed(blocking, launch): N ...`（播种排空锚）；⑤模组列表扫描目录行 = 影子根路径。
+
+## Task507 —— spvValidate NULL 诊断误杀根修（Unknown(13)）+ 版本隔离失效根修（播种台账）+ zink26 dlopen 挂死看门狗 + 崩溃分析双通道收集（电池 117→119）
+
+- 病历定谳（2026-12-10 装机 0a529b3 四连 + 附件三份）：
+  ① mclo.gs/zO7aZjW「gl 崩溃」：renderer 26.4→auto→Task120→libMobileGL；
+     loadCriticalShaders → renderpearl PipelineValidator.validateSPIRV →
+     "VERTEX shader (minecraft:core/gui) SPIR-V failed validation with error:
+     Unknown(13)" → IllegalStateException: Failed to find or load pipeline
+     minecraft:pipeline/gui_default → Initializing game 崩（crash report 落
+     .prisma_isolated/26.4/crash-reports/）。13 = AME_SPV_ERROR_INVALID_DIAGNOSTIC
+     —— Task506 轻量校验器把【NULL 诊断指针】当调用错误，而 MC 恰传 NULL
+     （上游 libspirv.h 允许 = 只要成败码）；shaderc shim cache HIT
+     key=04a3282d… spv=2012B = 合法 blob 被误杀。PipelineValidator 路径
+     MobileGL 与 zink26 共用 =「gl 崩溃」与「zink26 没有加载」同源链的一环。
+  ② 用户判例「版本隔离失效」：Task506 seedStep 空目录合并补种（治愈旧代
+     搁浅）无法区分「搁浅空目录」与「用户主动清空的隔离版本」——清空 mods/
+     saves 后每轮播种把主根联合集整体复活 = 隔离失效复现。
+  ③ zink26 启动冻结（latestlog.old 02:05 会话）：retag pass 已打、dep/sibling/
+     dlerror 零日志、"plugin session preflight OK/FAILED" 行永不出现 = 主探针
+     dlopen(libOSMesa26.dylib, RTLD_NOW|RTLD_GLOBAL) 在 Mesa 静态初始化挂死
+     （启动线程卡在 RENDERER 导出之前，UI >62s 仍响应）。Task495-A 设计只防
+     失败不防挂死。
+  ④ mclo.gs/U4ydZNC（"26.4 的 vk 崩溃"，hs_err_pid41740，Dec 8 00:21 java-21
+     mmc_B528AC6F 实例 MC 1.21.11，MobileGL+MoltenVK）：Render 线程
+     _thread_in_native，glslang::GlslangToSpv+0x1e670 SIGSEGV SEGV_ACCERR
+     si_addr=0x300010001（32MB 栈余 32766k = 非 overflow 的野指针写）。
+     定性 = Task485/487 家族旧代重放（dylibSha 631d7028 时代；当前
+     62834757 新代 Task485 stage1 守卫已在装现行：zO7aZjW 会话实证
+     "glslang crash guard stage 1 active (evidence=hs_err_pid41740.log)"），
+     新代是否复现待装机复验（遥测 hs_err 回填链自动取证）。
+- 根修（A 线·spvValidate NULL 诊断可选化，spirv_tools_impl.c）：ame_spv_validate_words
+  与 spvBinaryParse 全部 `if (!pDiagnostic) return INVALID_DIAGNOSTIC` 杀手行
+  清零 → `if (pDiagnostic) *pDiagnostic = NULL;` 可选写入（NULL = 只返成败码；
+  非空语义保形：成功置 NULL、失败挂诊断）；spvValidate/spvValidateWithOptions/
+  spvValidateBinary 三入口零改（共享 helper 收益）。Task506 病历锚（eIVBKcO/
+  PipelineValidator）与校验器真实检查面（魔数/版本/id-bound/schema/字长 walk）
+  分毫不动。
+- 根修（B 线·播种台账，ZL2GamePath.m）：ame499_writeSeedMarker（versions/<vid>/
+  .ame499_seeded/<item> 幂等落盘）；seedStep 四点落账 = 定义体 + ①非空真实数据
+  补记台账（历史代播种/用户安装一次记账）+ ②空目录合并补种前查台账（在位 =
+  用户主动清空，绝不复活主根联合集，skip 打 [Task507] isolation seed skip
+  (user-emptied) 锚；缺席 = 旧代搁浅，补种一次 + 落台账——Task506 治愈语义对
+  升级用户首轮保形）+ ③首播（cloneOrCopy 成功）落台账。payloadFiles 不涉
+  （文件面本就绝不覆盖）。Task506 队列四保形（seed506 串行队列/per-vid 去重/
+  seedStep 三态计数/启动链 dispatch_sync 排空）零动。
+- 根修（C 线·preflight 看门狗，JavaLauncher.m）：ame495_preflightWithWatchdog
+  —— preflight 整体下沉 QOS_USER_INITIATED 侧队列（@try 包裹），启动线程
+  dispatch_walltime 35s 壁钟等待；超时 = 视同失败（出参
+  "preflight watchdog timeout (dlopen stuck >35s)"）→ 走既有 Task495-A 回落链
+  （内置 Mesa25 osm 档 + toast + 用户插件偏好不丢）；孤儿侧线程事后完成
+  dlopen 句柄照常常驻（ame495_preloadHandles 仅本链写入零读者）。分步取证锚
+  step②（Mach-O parse begin）/step④（main dlopen probe begin + size）落日志
+  —— 后续冻结报告可精确到步。调用点换代 preflightPluginDylibs → watchdog
+  包装，回落链语义零改。
+- 根修（D 线·崩溃分析双通道收集，AmeTelemetry + SceneDelegate + PLCrashView +
+  worker.js）：用户钦定（Dec 10 原话「匿名收集系统能不能把崩溃分析报告搜集
+  呀，一个是意外完全崩溃的第二次启动会弹出来的弹窗，一个是游戏崩溃启动器
+  存活的时候的崩溃页面的分析收集一下」）。①新 API ame503_postCrashAnalysis
+  Kind:analysis:（异步 utility 队列 + @try 吞咽 + ame503_postJSON 内部总闸门
+  general.telemetry_enabled + 离线 telemetry_queue ≤20 FIFO）；②通道 A =
+  SceneDelegate ame273 弹窗呈现成功同点上报 kind=ame273_popup（source/
+  exitCode/category/category_cn/category_en/headline/fix/details≤10×300 字，
+  归档前同点 = 呈现失败不报不误收）；③通道 B = PLCrashView viewDidLoad
+  analyzeCrashType 后 ame507_postAnalysisIfWorthy kind=plcrashview（crashType
+  枚举/localized reason/crashDetail/signal/blamedRenderer/problematicFrame/
+  isOOM/customTitle/customReason；进程级 ame507_postedKey 去重防 dismiss/
+  重开重复报；Normal 退出零上报）；④worker.js crashEnvelope 增 analysis
+  字段（body.crash.analysis / body.analysis 双源合并 + 非对象守卫 null，
+  12KB 钳制同信封整体）+ 后台崩溃清单「分析（来源）：headline / 建议：fix /
+  细节行」可视化 + 契约文档行更新；node --check + crashEnvelope 四态单测
+  （顶层对象透传/坏类型 null/嵌套透传/缺省 null）全绿。
+- 门禁（电池 117→**119** ALL GREEN）：task507_selfcheck **24 门**（A 校验器五门
+  + B 台账五门 + C 看门狗四门 + D 遥测四门 + E worker 三门 + F 代际三门）+
+  selftest 三探针全红 ✓；换代 sweep task507_anchor_sweep.py **34 文件四形态**
+  （Task506 → Task507 · 2026-12-10，residual-zero）+ PROVENANCE Task507 零动轮
+  条目（dev261207/5d3081fa 指纹延续留档）+ BuildTag 重锚 `Task507 · 2026-12-10`。
+- 装机复验锚点（BuildTag = Task507 · 2026-12-10）：①26.4 任意后端进游戏不再
+  Unknown(13)（loadCriticalShaders 过，第一管 shader = core/gui 正常建管线）；
+  ②zink26 插件会话最迟 35s 出结果：成功 = preflight OK 行，挂死 = [Task507]
+  WATCHDOG timeout + 回落 toast + 内置 osm 会话继续（不再无声冻结）；③清空
+  隔离版本 mods/saves 后再启动：日志见 [Task507] isolation seed skip
+  (user-emptied, marker present) = 不再复活（升级首启见 Task506 首轮补种锚
+  后自停）；④崩溃弹窗/崩溃页出现即后台崩溃清单新增 ame273_popup/plcrashview
+  条目（带分析/建议/细节行），总闸门关闭即零上报；⑤[Task507] preflight
+  step②/step④ 分步日志 = 后续冻结报告定位锚。
+
+## Task508 —— zink26「35s 后永远未响应」家族根治（preflight 判决缓存 + dyld 毒锁探测 + 分步锚补全）+ 7 条旧日志分诊定谳（电池 119→121）
+
+- 判例（Dec 12 latestlog e285e63 装机，Task507 构建）：zink26 依旧「启动之后
+  程序未响应」——[Task507] preflight step② Mach-O parse begin 后零日志
+  （log 截止 t+26s，watchdog 35s 未及开火）。病理定性 = Task507 看门狗只治
+  「探针线程卡死」未治「回落链撞锁」：孤儿 probe 线程卡死在 dlopen 静态初始
+  化器内 = dyld runtime lock 永持 → 本会话一切后续 dlopen（内置 osm 回落 +
+  LWJGL 链 + JVM 自身库链）连环冻死 =「35s 后永远未响应」家族。
+- 7 条旧日志（mclo.gs）分诊定谳：①eIVBKcO/iwgaoIa（fafddfc 代）=
+  spvContextCreate ExceptionInInitializerError + hs_err GlslangToSpv SIGSEGV
+  —— Task506/507 双根修已覆盖，待新构建复测；②U4ydZNC/zO7aZjW（0a529b3 =
+  Task506 代）= pipeline/gui_default IllegalStateException —— Task507
+  spvValidate 根修目标面，待新构建复测；③1KFH8ep（fafddfc 代）= Fabric 去重
+  清单实锤 versions/<vid>/mods 跨代混装（Fabric API 26.4+1.21.11 同夹）——
+  Task506 串页根修 + Task507 播种台账覆盖面；④Seg1BMv（436529a 代）= Iris
+  NoSuchMethodError —— Task500-A irisbridge 已修（现行日志 armed 锚实证）；
+  ⑤Zp77dRj（ff50b36 代）最老代，UI 面 Task500-504 收口。七条均含同段陈旧
+  hs_err_pid41740 残段（历史崩取证残留，非本会话崩）。
+- 根修（JavaLauncher.m，三层）：①**判决缓存** ame508_pfVerdictKey/pfPrefGet/
+  pfPrefSet —— key = ame508.pf.{verdict,inflight}.<lastPathComponent>-<size>
+  （size 入键而非 mtime：retag pass 原地补平台位改 mtime，mtime 入键判决永
+  失配；重装换文件 size 变化自动出新探）；verdict = ok | hang:<unixts>，hang
+  7 天衰减（604800s）；inflight 探针发射前先行落账，残留 >120s = 上一会话
+  死于探针途中 → 视同 hang 落账；hang 命中 = 零 dlopen 跳探（verdict cache
+  HIT + probe SKIPPED entirely 锚）→ 本会话回落发射在干净 dyld 上。②**dyld
+  毒锁探测** ame508_dyldLockAlive —— 看门狗 35s 超时后 5s 探 libz.1 缓存
+  命中路（已载图快速返回仍需短暂过锁 = 有效探针）；毒锁 = hang 判决落账 +
+  synchronize + 干净 exit(0)（绝不带毒会话发射，下次启动判决缓存零延迟回落）；
+  非毒（孤儿卡非 dyld 资源）= 本会话照常回落。③**完成侧判决落账** —— 探针
+  块内 inflight 清账 + ok 补记（fast-fail 清账可重试：dyld 拒载非挂死；超时
+  后迟到的完成同点生效，下一次启动不再误判 hang）。Task507 看门狗保形
+  （semaphore + walltime 35s + WATCHDOG timeout (35s) + preflight watchdog
+  timeout 出参 + 调用点包装零改）。
+- 取证锚补全（同文件）：step② done（summary+deps+ms）/ step③ sibling
+  enumeration（candidates）/ step③ done（preloaded+ms）/ step④ done（ms）
+  —— 下一份冻结日志精确定界到步内。
+- 门禁（电池 119→**121** ALL GREEN）：task508_selfcheck **31 门**（A 缓存四门
+  + B 命中四门 + C 衰减四门 + D 毒锁四门 + E 落账三门 + F 锚四门 + G Task507
+  保形四门 + H 代际三门）+ selftest 三探针全红 ✓；换代 sweep
+  task508_anchor_sweep.py **41 文件四形态**（Task507 → Task508 · 2026-12-12，
+  residual-zero）+ PROVENANCE Task508 零动轮条目（dev261207/5d3081fa 指纹
+  实测延续：18786176 B sha 前缀比对一致）+ BuildTag 重锚 `Task508 · 2026-12-12`。
+- 装机复验锚点（BuildTag = Task508 · 2026-12-12）：①zink26 首次挂死后本会话
+  最迟 40s 内干净退出（[Task508] dyld lock POISONED + exit），下一次启动见
+  [Task508] preflight verdict cache HIT (hang) 零延迟回落内置 Mesa25 ——
+  绝不再出现「35s 后永远未响应」；②非毒超时会话见 [Task508] dyld lock alive
+  锚 + 回落照常；③正常路径见 step② done → ③ → ④ done 全链 ms 耗时锚；
+  ④Task507 五点复验（Unknown(13)/播种台账/双通道收集）随新包复测。
+
+## Task509 —— 匿名崩溃数据修复闭环（crash 信封 environment 三路补挂 + hs_err signal 键对齐）+ 后台 1336 条全量分析定谳（电池 121→123）
+
+- 数据分析（Dec 12 后台全量扫描 /api/v1/events 28 页 1336 crash 行 + summary
+  KPI）：7 日 3279 事件 / 183 设备 / 1943 会话 / 1336 崩溃；通道分布 =
+  fatal_trace 749（56%，75 设备）+ hs_err 225（17%，36 设备）+ ame273_popup
+  245（18%，35 设备，**245/245 全带分析 headline/category/fix**）+
+  plcrashview 117（9%，29 设备，analysis.reason/detail/crashType 全带）——
+  Task507 双通道上线后弹窗/崩溃页回传占比升至 27%。分代：Task507 构建 888 +
+  Task504 303 + Task506 85。弹窗分析分型 = sigkill_like 131（系统强杀/冻结
+  被杀，含 zink26 冻结受害者——Task508 判决缓存直接治其子集）+
+  jit26_mapping_shadow 83（JIT26 映射假阳性第五层病灶，StubRoutines::
+  call_stub 首取指崩，调试器侧外部依赖）+ jvm_fatal 15 + oom 4。崩溃页
+  crashType 12/11/10/1 = Java 层 MC 崩（mod 不兼容 30 条居首 = 用户教育面）。
+- 收集系统两缺陷定谳并根修（AmeTelemetry.m，worker.js 零动）：①**crash 信封
+  environment 100% null**（1336/1336，session 行有值）—— 四路 crash 载荷
+  漏挂；修 = hs_err/fatal_trace/postCrashAnalysis 三路补挂 ame503_environment
+  （worker rec.environment 透传 str(body.environment, MAX.environment) 早已
+  就绪 = 纯客户端缺陷；后台崩溃清单自此可按设备/系统聚类）。②**hs_err
+  signal 225/225 "(unknown)"** —— CrashAnalyzer ame218_out 信号键 = @"n"
+  （头部 # SIGxxx 行），旧读 @"signal" 恒落兜底；修 = 回退链 n → signal →
+  (unknown) 双兼容保形。
+- 数据噪声登记：4 条 "Task508 · 2026-12-11"（Dec 11 07:22-07:32Z，单设备
+  F1707BE3）= 开发者本机自装构建噪声（远端无对应 CI 构建），不影响大盘。
+- 门禁（电池 121→**123** ALL GREEN）：task509_selfcheck **13 门**（A
+  environment 四门 + B signal 三门 + C worker 保形三门 + D 代际三门）+
+  selftest 三探针全红 ✓；换代 sweep task509_anchor_sweep.py **42 文件四形态**
+  （Task508 → Task509 · 2026-12-12，residual-zero，含 task508_selfcheck 门靶
+  顺延）+ PROVENANCE Task509 零动轮条目（dev261207/5d3081fa 指纹实测延续）
+  + BuildTag 重锚 `Task509 · 2026-12-12`。
+- 装机复验锚点（BuildTag = Task509 · 2026-12-12）：①任意崩溃发生后后台崩溃
+  清单该行 environment 列出 device/os/ramMB（不再是 null）；②hs_err 崩的
+  signal 列落 SIGSEGV/SIGBUS 等真值；③双通道 ame273_popup/plcrashview 行
+  同样带 environment；④sigkill_like/jit26 分型统计随真数据继续累积。
+
+## Task510 —— zink26 挂死分型定界 + 版本隔离收窄 + 模组页风暴根修（电池 123→125）
+
+**日期**: 2026-12-12。**触发**: 用户复诉三连（「zink26加载失败」「版本隔离问题依旧」
++ 附件 IMG_0870 / latestlog(.old).txt 双日志）；并行 7 条 mclo.gs 台账日志合并分诊
+（eIVBKcO / iwgaoIa / 1KFH8ep / U4ydZNC / zO7aZjW / Seg1BMv / Zp77dRj）。
+
+### 分诊定谳（本轮判例底座）
+- **①②⑧⑨（eIVBKcO/iwgaoIa/U4ydZNC/zO7aZjW）同一崩溃**：libMobileGL.dylib
+  GlslangToSpv+0x1e670 四实例同 PC 同线程 id——26.4 vk/gl 家族归一；构建代际
+  fafddfc(Task502)×2 + 0a529b3(Task506)×2 = **全部来自 Task507 修复之前**，
+  修复后无新证 → 「已修待复验」，本轮不再追打 libMobileGL 本体。
+- **⑥/⑦（1KFH8ep）**：26.4 启动吃到 YACL/Zoomify/Alternate Current（1.21.11
+  fabric 依赖集）全量版本校验炸 = 跨版本播种行为根因实锤（Task507 台账只防
+  「用户清空后复活」，不防「新版本天生带跨版本模组」）。
+- **Seg1BMv/Zp77dRj**：NeoForge 26.3/26.4 上 Iris mixin 调已移除的 renderpearl
+  API（iris$getGlId / iris$setCustomPass NoSuchMethodError）= 模组不兼容，
+  用户教育面非启动器 bug（崩溃收集弹窗分析已覆盖 mod 不兼容分型）。
+- **latestlog.old（da5b23a，装机最新）**：zink26 preflight step② begin 后零回执
+  直落 35s 外层看门狗 → 解析 vs dlopen 挂死无法分型（Task507/508 残余盲区）；
+  回落链正常（builtin Mesa25 osm 接管 = 用户视角「zink26 加载失败」）。
+- **latestlog.txt（da5b23a）**：模组页打开 ~250 行 CurseForge keyless 告警洪泛；
+  IMG_0870 Fabric API ×2 = 重复 modId（loader 侧致命形态）。
+
+### 变更（四文件 + 门禁三代）
+1. **Natives/JavaLauncher.m**（zink26 分型定界三件套）：
+   - step② 有界化：ame510_readMachOSummaryBounded（8s 内嵌看门狗 + done 三态
+     防 fopen-fail 误判）；解析挂死即 skip ③④ 直接回落（孤儿不再陪跑 27s）。
+   - 挂死分型 ame510_pfHangKind（1=解析 / 2=dlopen 家族）：解析挂死 → verdict
+     持久落账（次起零探针）；外层 35s 超时改述 kind=step%d（下一份冻结日志
+     当场分型）。
+   - 主探针 LAZY 先行（ame510_preloadDylibLazyFirst）：LWJGL MacOSXLibraryDL
+     同形，NOW|GLOBAL 全量绑定风暴退居复验（Mesa 26 大库挂死家族嫌疑档）。
+2. **Natives/ZL2GamePath.m**（版本隔离行为根修）：跨版本播种收窄
+   ame499_noSeedDirs = @[@"mods", @"shaderpacks"]——版本局部 payload 只保结构位
+   （空目录 = 干净隔离实例），绝不自主根克隆/合并；saves/config/resourcepacks/
+   texturepacks/screenshots/options/servers 救援语义保形；首见即落
+   .ame499_seeded 台账（老代补种窗口关闭）；已存在数据绝不摘除。
+3. **Natives/ZL2VersionPages.m**（模组页 1min 冻结根修 + 重复治理）：
+   - ameV13_applyFilterCoalesced：150ms 尾随合并（99 jar × 4 类回调逐次全量
+     rebuildCards ≈400 次主线程重排 → ≤每 150ms 一次，终态一致）。
+   - 重复 modId 治理：ameV13_onlineIdOwnerByPath 身份持有 + (duplicate) 卡片
+     尾标（两 jar 均可见可删 = 诚实地图）+ 重复 jar 双源反查豁免（流量减半）。
+4. **Natives/installer/modpack/CurseForgeAPI.m**：keyless 告警每会话一行
+   （ame510_keyWarnCount 静默计数；headers/MCIM mirror 语义分毫不动）。
+
+### 门禁（电池 123→**125** ALL GREEN）
+- task510_selfcheck **18 门**（A preflight 五门 + B 播种收窄四门 + C 模组页四门
+  + D 告警降频二门 + E 代际三门）+ selftest 三探针全红 ✓。
+- 换代 sweep task510_anchor_sweep.py **43 文件四形态**（Task509 → Task510 ·
+  2026-12-12，residual-zero，含 task509_selfcheck 门靶顺延）+ 前代门顺延两处
+  （task507 B3 台账四→五点；task508 E2 fast-fail → 分型落账语义）。
+- PROVENANCE Task510 条目（MobileGL 本体零动轮）+ BuildTag 重锚
+  `Task510 · 2026-12-12` + task439 ALL GREEN。
+- 7 条 mclo.gs 台账账面：⑥⑦⑧⑨①② 归档（隔离根修 + glslang 待复验）；
+  Seg1BMv/Zp77dRj 转用户教育面；③⑩ zink26 本轮分型定界待新日志收口。
+
+### 装机复验锚点（BuildTag = Task510 · 2026-12-12）
+1. 选 zink26 启动：若仍挂死，日志必现 `[Task510] preflight step② PARSE HANG`
+   （解析侧）或 `WATCHDOG timeout ... kind=step2`（dlopen 侧）——分型即定界；
+   且次起 verdict 缓存直落回落（零 35s 等待）。
+2. 新建任意版本 → 模组页应为空（mods/shaderpacks 不再跨版本克隆）；旧版本
+   数据分毫不动。
+3. 打开 99 jar 档模组页：秒开不冻结；Fabric API 第二 jar 带 `(duplicate)` 尾标；
+   日志一行 mod dedup + keyless 告警仅一行。
+4. 26.4（GL 路径）若再崩 GlslangToSpv：请带 Task510 构建新日志——Task507 修复
+   复验面（四条旧证均为 Task506 前构建，不作数）。
+
+---
+
+## Task511 —— zink26 判决分型衰减 + 预检可见性出站 + 版本感知播种（「zink26 加载失败 + 模组不见」复诉根修）
+
+**日期**: 2026-12-12 ｜ **判例**: 用户装机 2fd042f（Task510）实测双日志 + 上轮复诉
+**两症状**: ①「zink26 加载失败」②「模组不见了」
+
+### 分诊（先证后修）
+- **zink26「加载失败」真身**：Task509 代 da5b23a 装机判例（Dec 12 19:23）step②
+  Mach-O 解析挂死 >8s → Task510 有界化后即时回落 + **parse-hang 判决误入
+  `hang:` 7 天禁用面**——解析是纯文件 IO（有界循环体，无 dyld 锁面），一次
+  容器 IO 停顿 = 插件被禁用一周，此后每会话 verdict 缓存直落回落（用户读感
+  = toast「渲染器插件加载失败」每会话连坐）。
+- **遥测可见性缺口**：IndieFeedback 后台 1006 crash 行（Dec 12 实测拉取）
+  blamedRenderer 100% 空 = preflight 失败零档案，用户复诉无证可查。
+- **「模组不见」真身（双层）**：① Task510 收窄把跨版本播种一刀切停，用户同
+  MC 版本合法 jar（sodium/fabric-api 26.4 系）一并带走 = 新隔离实例天生空
+  mods（1KFH8ep 的 1.21.11 家族污染 ≠ 26.4 系 jar 也有罪）；② FO 整合包安装
+  在 461+ 文件预装队列中被杀（跨会话无续传），新 profile = 真·零模组。
+
+### 变更
+1. **Natives/JavaLauncher.m**（zink26 判决语义）：
+   - verdict 分型衰减：`parsehang:<ts>`（10min 衰减重试）与 `hang:<ts>`
+     （7d，dyld 毒锁风险面保形）双型；cache-HIT/衰减日志按型改述；
+     inflight-stale 保形 hang（死亡现场不可分型，保守面）。
+   - 回落 toast 携带预检原因（probeError 括注）。
+   - **ame511_preflight 判决出站遥测**（ame503_postCrashAnalysisKind，
+     renderer_plugin_preflight_fail 类，pluginId/dylib/reason/回落去向四行
+     细节）——预检失败首次进后台档案。
+2. **Natives/ZL2GamePath.m**（版本感知播种 = 「模组不见」行为根修）：
+   - mods 播种粒度 vid → **MC 版本**：目标版本提取（versions/<vid>.json
+     inheritsFrom 权威 + vid 数字号 token 回落）；源池 = 主根 mods（第一
+     优先）+ **同 MC 版本兄弟实例** mods（补缺）；jar 逐个读声明依赖
+     （fabric.mod.json depends.minecraft / forge mods.toml versionRange，
+     区间求值器 = exact/>/>=/</<=/=/>~/^/通配 x/*/bracket 半开/|| OR/
+     空格 AND），**仅兼容者播种**（声明缺席 = 不播种诚实边界）——1.21.11
+     家族结构性进不来 = Task510 止画面保形。
+   - 同 modId 去重（Fabric Duplicate mod id 判例，Task510 尾标同源）。
+   - 台账换代 `.ame499_seeded/mods_v2`：Task510 代空 mods 是收窄产物非用户
+     清空 → 本轮补一次版本感知播种（迁移治愈，一次性）；此后清空 = v2
+     台账在位绝不复活（Task507 语义保形）。shaderpacks 收窄保形。
+3. **Natives/ModService.h/.m**：`ame511_readJarEntry:entryName:` 类面包装
+   （委托 readFileFromJar 原语，零新增解压面）。
+
+### 门禁（电池 125→**127** ALL GREEN）
+- task511_selfcheck **17 门**（A 判决分型五门 + B 版本感知播种六门 + C 包装
+  一门 + D 代际三门）+ selftest 三探针全红 ✓。
+- 换代 sweep task511_anchor_sweep.py **45 文件四形态**（Task510 → Task511 ·
+  2026-12-12，residual-zero，含 task510_selfcheck 门靶顺延）+ 前代门重锚三处
+  （task508 B1/C1 cache-HIT 动态述；task507 B3 台账五→十点；task510 A4/B2
+  parsehang + 版本感知语义）。
+- PROVENANCE Task511 条目（MobileGL 本体零动轮）+ BuildTag 重锚
+  `Task511 · 2026-12-12` + task439 ALL GREEN。
+- 后台 1006 crash 行台账账面：20:43-20:57（HKT）用户设备 hs_err ×2 +
+  sigkill_like ×4 = 游戏会话 JVM 侧死亡（StikDebug JIT 伴生面，非本轮
+  preflight 面）；ame511_preflight 上线后预检失败将首次可见。
+
+### 装机复验锚点（BuildTag = Task511 · 2026-12-12）
+1. 选 zink26 启动：解析侧停顿若复现，10 分钟后下次启动自动重探
+   （日志 `[Task511] parse-hang verdict recorded` / `verdict decayed`）；
+   回落 toast 括注内可见具体原因；后台 /admin crashes 出现
+   ame511_preflight 档案。
+2. 「Fabulously Optimized」等空 mods 隔离实例：下次启动模组页应重现池中
+   26.4 系 jar（`[Task511] version-aware mods seed: N compatible jar(s)` +
+   逐 jar `seed jar:` 行）；1.21.11 jar 不回归。
+3. 清空实例 mods 再启动：不再复活（mods_v2 台账门）。
+
+### r1 addendum（02909e7b6 CI 红 → 旁路修复）
+- 判例：CI（CMake 全量 + smoke 双腿）`ZL2GamePath.m:599/623 no visible
+  @interface for 'ModService' declares the selector 'ame511_readJarEntry:'`
+  ——同 commit 远程 blob 含新门（contents API 实证）、同头消费面
+  main.m/PLWorldBackupService.m 编译过、唯【新 selector 调用点】齐炸；
+  本地 gcc -E 预处理全 TU 三处可见，无法复现。判定 = CI 侧陈旧接口缓存面
+  （PCH/module-cache/构建目录缓存对 ModService.h 改动失配），无现场可深查。
+- r1 修法：新依赖面绕行——ZL2GamePath.m 直用 UZKArchive 原语
+  （ame511_jarEntry 包装，语义同 readFileFromJar 家法）；
+  ModService.h/.m 回到 Task510 原样零动（新门摘除）；task511_selfcheck
+  C1 重锚（UZK 直用 + ModService.h 残留反锚）；电池重跑 ALL GREEN。
+
+## Task512 · 2026-12-13 · zink26 判决代际绑定 + 播种依赖闭包 + staging 旁路
+
+### 病灶（装机 f205407 = Task511-r1 双 latestlog 全文分诊；用户复诉「为什么模组不见了，还有zink26加载失败」）
+1. **zink26 加载失败（第三次复诉定谳）**：latestlog.txt line245
+   `[Task511] preflight verdict cache HIT (hang) for libOSMesa26.dylib -- probe
+   SKIPPED entirely`——NOW 时代（pf1，Task507~509 探针面）写下的 hang 判决在
+   LAZY 时代（pf2/pf3）继续生效：Task510 已把主探针换 LAZY 先行（同会话
+   mobileglues 探针 mode=0x9 = LAZY|GLOBAL 一次成功 = 新策略无恙实锤），但
+   判决 key 不携代际 → 旧策略负面判决在新策略下永续，hang 衰减 7d 保形 →
+   两轮复诉探针从未重跑，「zink26 加载失败」实为判决缓存毒化的每会话连坐。
+2. **游戏 GUI 崩溃家族（本轮新定谳，用户观感的另一半）**：latestlog.txt
+   545-583 `Failed to setup mod Zoomify … Could not find adapter 'kotlin'`
+   ——Task511 版本感知播种只看 depends.minecraft，无模组间依赖闭包：
+   zoomify（Kotlin 系）播进而 fabric-language-kotlin 缺席 = 启动必崩；
+   崩溃观感叠加静默回落 = 「zink26 加载失败」双假象。
+3. **模组不见了（第三次复诉定谳）**：latestlog.old.txt 77-79 扫描根 =
+   `modrinth_F1BFFC47-…/mods`（Task474 提升后空壳）+ `versions/…-cb4018f4/mods`
+   （已删旧 vid）→ jars=0；真实 31 jar 在 `.prisma_isolated/…ced750fb/mods`。
+   第一根 = profile gameDir 停留 modrinth_<UUID> 导入临时目录且
+   gameDirForProfile ② 分支直通（单入口十面全带偏；启动链 ame353 祖先链
+   探测不受影响 → 写读分居）。
+
+### 变更
+1. **Natives/JavaLauncher.m**（判决缓存代际绑定）：
+   - `ame512_pfGen = @"pf3"`：判决/inflight 双 key 携代际后缀——探针策略
+     换代旧判决永失配，装机存量 hang 不再连坐（pf1/pf2 时代 key 自然孤儿）。
+   - hang 衰减 604800（7d）→ 1800（30min）：pf2/pf3 代际零实锤 hang，
+     真 hang 也有 30min 自愈面（最坏代价 = 半小时一次 35s 看门狗 + 毒锁
+     守卫）；parsehang 600 保形。
+2. **Natives/ZL2GamePath.m**（依赖闭包 + v3 台账 + staging 旁路）：
+   - 池 jar 清单 `ame512_jarManifest`：modId / mcOK / mcDeclared / deps
+     四元组（fabric.mod.json 权威 + forge toml mandatory=true 同吃；
+     单次解包双消费，ame511_jarSupportsMc 改薄壳供 Task511 门保形）。
+   - 依赖闭包不动点 `ame512_dependencyClosedPlan`：MC 兼容起点 + depends
+     闭包——提供者拉入（缺 MC 声明的库 jar 放行 = kotlin 适配器家族）/
+     不可满足依赖者剔除（绝不播带死依赖的 jar）/ 自依赖与环境键
+     （minecraft/java/fabricloader/quilt_loader/quilt_base）豁免。
+   - mods_v3 台账换代 `ame512_closureRepairVersionMods`（一次性）：v2 代
+     坏面在盘修复 = 闭包补种（复用选种核，dst 在位 skip 只补缺席）+
+     不可满足修剪不动点（≤3 轮；池名克隆才动置 .jar.disabled 可逆可见，
+     用户手置不碰）；数据在位/清空面/新播三面接线。
+   - `gameDirForProfile` ② 分支 staging 旁路 `ame512_isImportStagingPath`
+     （modrinth_<UUID> 组件形态不直通，fall-through 隔离/主根解析 +
+     路由日志；存储值惰性不洗——热读路径零写回）。
+3. **Natives/ModService.m**：扫描根纵深防线（ame371_push staging 过滤 +
+   skip 日志）——路由收口后的存量字段直漏兜底。
+
+### 门禁（电池 127→**129** ALL GREEN）
+- task512_selfcheck **17 门**（A 代际四门 + B 闭包七门 + C 旁路三门 + D 代际
+  三门）+ selftest 三探针全红 ✓。
+- 前代门重锚四处：task508 A3（mtime 判例短语原样保形）+ C1（1800 退役
+  604800）；task511 A2（1800）；task507 B3（台账点位 10→13，v3 三面）。
+- 换代 sweep task512_anchor_sweep.py **46 文件四形态**（Task511 · 2026-12-12
+  → Task512 · 2026-12-13，residual-zero，task511_selfcheck 前代门顺延）。
+- PROVENANCE Task512 条目（MobileGL 本体零动轮）+ BuildTag 重锚
+  `Task512 · 2026-12-13` + task439 ALL GREEN。
+- 环境注记：沙箱重建后浅克隆（depth=60）曾使 ame365 pickaxe v5 基线解析
+  落空（archive≠head 红灯）——fetch --unshallow 后 30/30 绿（Task498-r3
+  判例同源，非本轮回归）。
+
+### 装机复验锚点（BuildTag = Task512 · 2026-12-13）
+1. **zink26**：首次启动应见探针真实重跑（判决 key 换代失配；日志
+   `[Task507] preflight step②/③/④` 全链）——探针过 = zink26 本体加载
+   （`RENDERER is set to libOSMesa26.dylib`）；探针若复挂 35s 看门狗 →
+   回落 toast 括注原因 + **30 分钟后下次启动自动重探**（日志
+   `verdict decayed (…s > 1800s cap)`）。
+2. **模组页**：启动链日志应见 `[Task512] mods_v3 dependency-closure
+   migration: ops=N`——FLK 在池时 zoomify 经 `[Task512] seed closure:`
+   补齐 kotlin 适配器（游戏不再 `Could not find adapter 'kotlin'`）；
+   FLK 不在池时 zoomify 经 `[Task512] seed prune:` 置 .disabled（游戏
+   可启动，少一个 mod）；扫描根不再出现 modrinth_ 目录（`[Task512] scan
+   root skipped` 若见即路由旁路兜底生效）。
+3. **依赖断链预防**：新装整合包 + 新隔离实例 = 播种集依赖自洽
+   （seed exclude 日志 = 主动剔除证据，非静默丢失）。

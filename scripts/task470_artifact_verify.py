@@ -13,8 +13,8 @@ Task470 新面：
     + Mach-O 魔数 + 自身 @rpath 字面量自证 + 与 libMobileGL 同目录三依赖闭环）。
 用法：python3 scripts/task470_artifact_verify.py <unpack_root>
   <unpack_root> 下应存在（CI artifact 下载解包后的形态）：
-    x_com.prisma-devs.prisma-ios.ipa/com.prisma-devs.prisma-<ver>-ios.ipa
-    x_com.prisma-devs.prisma-ios-trollstore.tipa/com.prisma-devs.prisma-<ver>-ios-trollstore.tipa
+    x_com.prisma-devs.prisma2-ios.ipa/com.prisma-devs.prisma2-<ver>-ios.ipa
+    x_com.prisma-devs.prisma2-ios-trollstore.tipa/com.prisma-devs.prisma2-<ver>-ios-trollstore.tipa
     x_AngelAuraAmethyst.dSYM/
 """
 import glob
@@ -98,8 +98,8 @@ def is_macho(path):
         m = f.read(4)
     return m in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 
-ipa_app = unpack_inner("x_com.prisma-devs.prisma-ios.ipa", ".ipa")
-tipa_app = unpack_inner("x_com.prisma-devs.prisma-ios-trollstore.tipa", ".tipa")
+ipa_app = unpack_inner("x_com.prisma-devs.prisma2-ios.ipa", ".ipa")
+tipa_app = unpack_inner("x_com.prisma-devs.prisma2-ios-trollstore.tipa", ".tipa")
 check('V1 内层 ipa/tipa 各恰一份且可解', ipa_app is not None and tipa_app is not None)
 if not ipa_app:
     print("FAIL fatal: inner layers missing")
@@ -113,8 +113,8 @@ if not bin_ipa:
     sys.exit(1)
 
 # ── 代际 + 旋钮 + 锚 ─────────────────────────────────────────
-check('V3 BuildTag Task484 · 2026-11-29 UTF-16LE 在场',
-      bin_has(bin_ipa, utf16_le("Task484 · 2026-11-29")))
+check('V3 BuildTag Task486 · 2026-12-02 UTF-16LE 在场',
+      bin_has(bin_ipa, utf16_le("Task486 · 2026-12-02")))
 check('V4 旧代际归零（Task482 · 2026-11-28 / Task481 · 2026-11-28 / Task480 · 2026-11-27 / Task479 · 2026-11-26 / Task478 · 2026-11-26 / Task477 · 2026-11-25 UTF-16LE 六消）',
       not bin_has(bin_ipa, utf16_le("Task482 · 2026-11-28"))
       and not bin_has(bin_ipa, utf16_le("Task481 · 2026-11-28"))

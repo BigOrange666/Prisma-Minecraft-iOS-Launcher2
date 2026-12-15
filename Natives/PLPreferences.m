@@ -152,6 +152,19 @@ NSString *const PREF_MOD_MIRROR = @"general.mod_mirror";
         @"ame217": @{
             @"autoRendererBlacklist": @"",
         }.mutableCopy,
+        // ★Task495-B（用户指令："刘海屏安全区应该是开启就必须有，关闭就必须
+        //   没有，只有第一次启动的时候会识别机型确认开不开启"）：首启机型
+        //   识别哨兵。@NO = 尚未识别；识别完成后写 @YES，之后 video.notch_
+        //   safe_area 以用户开关为运行期唯一权威，机型二次判定永不覆盖。
+        //   写入点 = LauncherPreferences ame495b_notchFirstRunInitIfNeeded
+        //   （SceneDelegate sceneDidBecomeActive 挂载：窗口已布局、safeArea
+        //   Insets 可读；GameMenuOverlayView init 处懒兜底，幂等）。
+        //   键名注记：只取两段（ame494 组 + notch_initialized 标量）——本表
+        //   按 valueForUndefinedKey 路径逐跳解析（Task239 判例），三段点分
+        //   标量键会落到中间字典上，不注册。
+        @"ame494": @{
+            @"notch_initialized": @NO,
+        }.mutableCopy,
         @"launcher": @{
             @"account_selected_name": @"",
         }.mutableCopy,
@@ -167,6 +180,17 @@ NSString *const PREF_MOD_MIRROR = @"general.mod_mirror";
             @"disable_game_vsync": @YES,
             @"performance_hud": @NO,
             @"fullscreen_airplay": @YES,
+            // ★Task494（用户指令：自动识别刘海屏机型，为悬浮菜单预留安全区）：
+            //   布尔开关注册必须先行——本类 setObject: 只写【已存在键】
+            //   （Task142/143/230 同族病历：未注册键 Setter 静默丢弃，
+            //   "Setter could not find preference"），默认 @YES = 刘海机型
+            //   升级装机即刻获得安全区布局（悬浮条默认位/钳位/dock 边缘
+            //   计入 window.safeAreaInsets 对应方向；关闭 = 恢复贴边布局）。
+            //   消费点 = GameMenuOverlayView ame494_effectiveSafeAreaInsets
+            //   （ZL2SettingPages 渲染器页开关行经 Ame494NotchSafeAreaChanged
+            //   通知广播，悬浮层重铺收口）。不改 control.control_safe_area
+            //   虚拟按键机制，不裁游戏画面 frame。
+            @"notch_safe_area": @YES,
             @"silence_other_audio": @NO,
             @"silence_with_switch": @NO,
             @"fix_simple_voice_chat_mod": @NO,
@@ -312,12 +336,20 @@ NSString *const PREF_MOD_MIRROR = @"general.mod_mirror";
             //    mobileglues.renderer_backend"（用户选 GLES 后端写入被静默
             //    丢弃）→ 启动永远回落默认 libMobileGL.dylib —— 用户反馈
             //    "无论切换什么渲染器都会变成mg" 的根因。
-            // 默认值刻意为空串而非 libMobileGL.dylib：ame142_effective_
+            // 默认值刻意为空串而非实体值：ame142_effective_
             // backend_key 的解析链（新键 → legacy 全局家族键 → legacy 档位
             // → 默认 Vulkan）依赖"键未设"语义落到 legacy 档位层——存量设备
             // renderer=auto + mobilegl_backend=2/3 的 GLES/Mithril 选择必须
             // 继续生效；注册成实体默认值会让空键恒命中第一层、legacy 档位
             // 永久失明。空串同样消除每帧 "Getter could not find" 日志噪音。
+            // ★Task495-B：缺省终值 = DirectVulkan（解析链 (d) 层缺省
+            // libMobileGL.dylib = Vulkan 直连，用户指定"默认vulkan"）。设置页
+            // 后端选项已收敛为 DirectVulkan/DirectGLES 两项（ZL2SettingPages
+            // Task495-B 块），写入 canonical 键；读取回显/消费链统一经
+            // ame495_normalizeRendererBackend 规范化（旧名 auto/vulkan/gles/
+            // 迁移期物理键兼容映射，大小写不敏感，规范化时落
+            // "[Task495-B] renderer_backend normalized" 日志），本键存量旧值
+            // 存储层零改写（不丢用户旧值）。
             @"renderer_backend": @"",
             @"mobilegl_backend": @(1),
             @"enable_no_error": @(0),
@@ -426,10 +458,28 @@ NSString *const PREF_MOD_MIRROR = @"general.mod_mirror";
             @"disable_window_rotation_shim": @NO,
             // Task472：全局版本隔离默认档 isolation_default 随体系退役，注册项移除。
             // ★Task473（上游 GameSettings.versionIsolation 同构）：ZL2 版本隔离
-            //   全局默认档（版本详情页三态 FOLLOW_GLOBAL 折叠此档；默认 NO =
-            //   存量共享根用户零回归）。读侧 ZL2GamePath globalIsolationDefault，
-            //   写侧 ZL2SettingPages ame473 全局档行。
-            @"versionIsolation": @NO,
+            //   全局默认档（版本详情页三态 FOLLOW_GLOBAL 折叠此档）。
+            //   ★注册位置实锚：本键物理位于本 if(global) 块的 general 字典
+            //   → 真键路径 = general.versionIsolation。
+            // ★Task496（用户指令："版本隔离开关默认开启（还有手动开启之后重启
+            //   启动器又关闭了）"）默认值 NO → YES（用户钦定"默认开启"）。
+            // ★Task499 纠偏（用户复诉"点开就被关闭"实锤闭环）：Task496 病灶
+            //   判断错误——注释曾宣称"注册在 internal 子字典（真键路径 =
+            //   internal.versionIsolation）"，实锚本键注册在 general 字典；
+            //   Task496 把读写两侧换到 internal.versionIsolation = 换到不存在
+            //   的键：Setter 静默丢弃 + Getter 恒 NO，开关从未落盘。修复 =
+            //   读写两侧统一 general.versionIsolation（ZL2SettingPages ame473
+            //   行 + ZL2GamePath globalIsolationDefault），注册嵌套结构不动，
+            //   默认 @YES 延续；设置侧已补回读校验（写被拒当场落日志）。
+            @"versionIsolation": @YES,
+            // ★Task503：匿名信息收集总开关（IndieFeedback 通道；用户钦定「欢迎
+            //   界面和设置要搞个关闭选项，但是默认开启」）——默认 @YES，关闭入口
+            //   双面 = 欢迎⑥完成页开关（WelcomeViewController ame503 行）+
+            //   设置→通用→隐私与诊断组行（ZL2SettingPages ame503 行），两处读写
+            //   同键互为镜像。消费面：AmeTelemetry 启动 ping/崩溃回填发送前闸门
+            //   （ame503_isEnabled；未注册/读失败回落 YES）。Task428 家法：新键
+            //   必先注册（Setter 静默丢弃判例家族）。
+            @"telemetry_enabled": @YES,
             // ★Task429 主控合流（工位片段注册，防 Setter 静默丢弃族）：
             //   mirror_mode：下载镜像三态（int 0=自动大陆探测/1=官方/2=手动 BMCLAPI，
             //   默认 0=Task428 存量语义原样）。读侧 PLMirrorCenter +policyForType:

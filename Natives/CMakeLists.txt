@@ -614,6 +614,9 @@ add_executable(AngelAuraAmethyst
   # ★ Task467（欢迎UI恢复轮）：WelcomeViewController 双文件回注（Task436 A3 断链 +
   #   Task439 批次一物理删除的用户指令翻转，present 唯一点仍 = SceneDelegate 0.8s 位）
   WelcomeViewController.m
+  # ★Task503：匿名信息收集系统（IndieFeedback 通道；设置/环境/语言/崩溃四面
+  #   白名单采集，默认开 = general.telemetry_enabled，欢迎页+设置页双关闭入口）
+  AmeTelemetry.m
   GameSurfaceView.m
   JavaGUIViewController.m
   # ★ [MP-RESTORE] Task222：ZeroTier 联机恢复
@@ -661,9 +664,8 @@ add_executable(AngelAuraAmethyst
   # Version card cell（★Task440 注记：宿主 DownloadViewController 已于批次二退役，本 cell 暂无活消费、暂留编译清单登记——同轮退役候选，家法不静默删）
   VersionCardCell.m
 
-  # Resource management shared base classes (card cell + list VC, shared by the 6 resource managers)
+  # Resource management shared base class (card cell, shared by the 6 resource managers)
   ResourceCardTableViewCell.m
-  ResourceListViewController.m
 
   # Mod-related sources (ensure implementations are compiled and linked)
   MarqueeLabel.m

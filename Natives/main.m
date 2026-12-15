@@ -4,6 +4,7 @@
 #import <sys/sysctl.h>
 #import <UIKit/UIKit.h>
 
+#import "AmeTelemetry.h"   // ★Task503：匿名信息收集 bootstrap（IndieFeedback 通道）
 #import "AppDelegate.h"
 #import "customcontrols/CustomControlsUtils.h"
 #import "HostManagerBridge.h"
@@ -16,6 +17,7 @@
 #import "UIKit+hook.h"
 #import "config.h"
 #import "FileLayoutService.h"  // Task316：文件层桌面/安卓同构（共享核心/实例扁平化/跨启动器导入）
+#import "ZL2GamePath.h"  // ★Task494（P1 容器重托管）：注册表重写第五判据消费同源 heal 原语
 
 #include <libgen.h>
 #include <pthread.h>
@@ -490,7 +492,10 @@ void init_setupCustomControls() {
 // "/.ame287_forge_root" 字面段（URI-safe 别名历史形态）、以 "instances/"
 // 相对前缀、或等于/位于 lasm（Library/Application Support/minecraft，483 代
 // 旧根）之下 → 原位重写为 <root>/<tail>（整合包 profile 全悬空防线）。
-// 同名 .ame484 备份保底（绝不删数据）。返回重写条数；文件缺席/解析失败=0。
+// 同名 .ame484 备份保底（绝不删数据）。★Task493（P1-1）返回值语义升级：
+// >=0 = 明确成功（含 0 无可改写）；-1 = 硬失败（读失败/JSON 解析失败/写盘
+// 失败）——调用方据此置位迁移位图 step6，失败永不掩埋（旧版失败与 0 同形，
+// marker 照写 → 永不重试 → gameDir 悬空搁浅）。
 static NSInteger ame484_rewriteLegacyPrefixInProfiles(NSString *registryPath,
                                                       NSString *rootPath,
                                                       NSString *lasmPath) {
@@ -498,11 +503,11 @@ static NSInteger ame484_rewriteLegacyPrefixInProfiles(NSString *registryPath,
     NSFileManager *ame484_fm = NSFileManager.defaultManager;
     if (![ame484_fm fileExistsAtPath:registryPath]) return 0;
     NSData *ame484_raw = [NSData dataWithContentsOfFile:registryPath];
-    if (!ame484_raw) return 0;
+    if (!ame484_raw) return -1;   // ★Task493（P1-1）：读失败是硬失败，与「无可改写」区分
     NSError *ame484_jsonErr = nil;
     NSMutableDictionary *ame484_doc = [[NSJSONSerialization JSONObjectWithData:ame484_raw
         options:NSJSONReadingMutableContainers error:&ame484_jsonErr] mutableCopy];
-    if (!ame484_doc || ![ame484_doc isKindOfClass:NSDictionary.class]) return 0;
+    if (!ame484_doc || ![ame484_doc isKindOfClass:NSDictionary.class]) return -1;   // ★Task493（P1-1）：解析失败硬失败
     NSMutableDictionary *ame484_profiles = [ame484_doc[@"profiles"] isKindOfClass:NSDictionary.class]
         ? [ame484_doc[@"profiles"] mutableCopy] : nil;
     if (!ame484_profiles) return 0;
@@ -555,6 +560,22 @@ static NSInteger ame484_rewriteLegacyPrefixInProfiles(NSString *registryPath,
                 }
             }
         }
+        // ★Task494（P1 容器重托管·第五判据）：前四判据全不命中且 gameDir 为
+        //   绝对路径、磁盘上不存在、命中旧容器形态（含 /Containers/Data/
+        //   Application/ 段）→ 直接调 [ZL2GamePath ame494_healLegacyGameDirPath:]
+        //   重托管到当前容器/当前根（[Task494] container rehost 锚在 heal 内
+        //   打）。线上病历：实例 gameDir 指向已卸载的旧 LiveContainer 容器
+        //   UUID，四判据（lasm/instances 段/相对前缀/ame287 别名）均不认
+        //   容器 UUID 形态 → 悬空 gameDir 一直存活。结果 != 原值才记一次
+        //   改写；硬失败语义沿用 Task493 位图（本函数 -1 → step6 不置位
+        //   下轮补跑），本判据不新增失败态。
+        if (ame484_new.length == 0 && [ame484_gd isAbsolutePath]
+            && ![ame484_fm fileExistsAtPath:ame484_gd]) {
+            NSString *ame494_healed = [ZL2GamePath ame494_healLegacyGameDirPath:ame484_gd];
+            if (ame494_healed.length > 0 && ![ame494_healed isEqualToString:ame484_gd]) {
+                ame484_new = ame494_healed;
+            }
+        }
         if (ame484_new.length == 0 || [ame484_new isEqualToString:ame484_gd]) continue;
         ame484_p[@"gameDir"] = ame484_new;
         ame484_profiles[ame484_key] = ame484_p;
@@ -564,7 +585,7 @@ static NSInteger ame484_rewriteLegacyPrefixInProfiles(NSString *registryPath,
     ame484_doc[@"profiles"] = ame484_profiles;
     NSData *ame484_out = [NSJSONSerialization dataWithJSONObject:ame484_doc
         options:NSJSONWritingPrettyPrinted error:nil];
-    if (!ame484_out) return 0;
+    if (!ame484_out) return -1;   // ★Task493（P1-1）：序列化失败硬失败
     if (![ame484_fm fileExistsAtPath:[registryPath stringByAppendingString:@".ame484"]]) {
         [ame484_fm copyItemAtPath:registryPath
             toPath:[registryPath stringByAppendingString:@".ame484"] error:nil];
@@ -574,30 +595,110 @@ static NSInteger ame484_rewriteLegacyPrefixInProfiles(NSString *registryPath,
               (long)ame484_changed, rootPath, registryPath.lastPathComponent);
         return ame484_changed;
     }
-    return 0;
+    return -1;   // ★Task493（P1-1）：写盘失败（典型磁盘满）硬失败，step6 不置位下轮补跑
 }
 
-// ★ Task484 move-if-absent 整目录收编原语：src 子项并入 dst（dst 同名在场即
-// 跳过绝不覆盖），src 搬空（仅剩隐藏条目）即摘壳。返回搬入条数。
-static NSInteger ame484_foldMoveIfAbsent(NSString *srcDir, NSString *dstDir) {
+// ★Task493（重制版报告 P1-1/P1-2/P1-3/P2-1/P2-6 根修）：单根迁移七步完成位图。
+// 旧 marker 只记「迁移开始」不记「逐步完成位」：注册表重写失败（磁盘满等）
+// 后 lasm/.ame287/instances 三源已在前轮摘除，sourcesPresent=NO 走幂等直通，
+// 残留 gameDir 永久悬空（备份里看得见、启动用错根摸不着）。根修四件套：
+//   ① marker 位图化（.ame484_single_root_steps）：七步各自完成位 + sealed 总位，
+//     每轮启动按位补跑未完成步骤；注册表重写以「明确成功」才置位（P1-1）；
+//   ② fold 顶层同名冲突不再静默搁浅：src 项空目录直删，否则整树归档至
+//     instances_conflict-<时间戳>/<顶层名>，日志锚显式报告（P1-2/P2-1）；
+//   ③ .minecraft 真实目录纳入收编清单（P1-3）；
+//   ④ 空壳判定改「零条目（含隐藏）才删」，仅剩 .fabric 等隐藏数据的目录
+//     不再被判空壳连数据删除（P2-6）。
+// 旧空 marker .ame484_single_root 继续落位（兼容外部判读），位图才是权威。
+static NSString *ame493_stepsMarkerPath(NSString *rootPath) {
+    return [rootPath stringByAppendingPathComponent:@".ame484_single_root_steps"];
+}
+
+static NSMutableDictionary *ame493_loadSteps(NSString *rootPath) {
+    NSData *ame493_raw = [NSData dataWithContentsOfFile:ame493_stepsMarkerPath(rootPath)];
+    id ame493_json = ame493_raw ? [NSJSONSerialization JSONObjectWithData:ame493_raw options:0 error:nil] : nil;
+    if ([ame493_json isKindOfClass:[NSMutableDictionary class]]) return ame493_json;
+    if ([ame493_json isKindOfClass:[NSDictionary class]]) return [ame493_json mutableCopy];
+    return [NSMutableDictionary dictionary];
+}
+
+static BOOL ame493_stepDone(NSDictionary *ame493_steps, NSString *ame493_key) {
+    return [ame493_steps[ame493_key] boolValue];
+}
+
+static void ame493_setStepDone(NSMutableDictionary *ame493_steps, NSString *rootPath, NSString *ame493_key) {
+    ame493_steps[ame493_key] = @YES;
+    NSData *ame493_out = [NSJSONSerialization dataWithJSONObject:ame493_steps
+        options:NSJSONWritingPrettyPrinted error:nil];
+    if (ame493_out) [ame493_out writeToFile:ame493_stepsMarkerPath(rootPath) atomically:YES];
+}
+
+// 冲突归档目录（P1-2/P2-1）：root/instances_conflict-<yyyyMMdd-HHmmss>，
+// 惰性创建；同轮多次冲突共享同一目录（同秒时间戳）。
+static NSString *ame493_conflictArchiveDir(NSString *rootPath) {
+    NSDateFormatter *ame493_fmt = [[NSDateFormatter alloc] init];
+    ame493_fmt.dateFormat = @"yyyyMMdd-HHmmss";
+    ame493_fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *ame493_dir = [rootPath stringByAppendingPathComponent:
+        [@"instances_conflict-" stringByAppendingString:[ame493_fmt stringFromDate:[NSDate date]]]];
+    [NSFileManager.defaultManager createDirectoryAtPath:ame493_dir
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    return ame493_dir;
+}
+
+// ★ Task484 move-if-absent 整目录收编原语（Task493 位图化轮增强）：
+//   src 全部条目（含隐藏——Task493：隐藏项也是数据）并入 dst；dst 同名在场时
+//   不再静默搁浅：src 项为空目录直删，否则整树归档至 instances_conflict-
+//   <时间戳>/（「绝不覆盖用户数据」语义不变，被跳过项从此可追溯可救援）；
+//   src 搬空（零条目，含隐藏——P2-6：仅剩 .fabric 的目录不再被判空壳连数据
+//   删除）即摘壳。返回搬入条数；conflictedOut 非空时回填归档数。
+static NSInteger ame484_foldMoveIfAbsent(NSString *srcDir, NSString *dstDir, NSString *rootPath, NSInteger *conflictedOut) {
     NSFileManager *ame484_fmf = NSFileManager.defaultManager;
     if (![ame484_fmf fileExistsAtPath:dstDir]) {
         [ame484_fmf createDirectoryAtPath:dstDir withIntermediateDirectories:YES attributes:nil error:nil];
     }
-    NSInteger ame484_moved = 0;
+    NSInteger ame484_moved = 0, ame484_conflicted = 0;
     for (NSString *ame484_name in [ame484_fmf contentsOfDirectoryAtPath:srcDir error:nil] ?: @[]) {
-        if (ame484_name.length == 0 || [ame484_name hasPrefix:@"."]) continue;
+        if (ame484_name.length == 0) continue;
         NSString *ame484_from = [srcDir stringByAppendingPathComponent:ame484_name];
         NSString *ame484_to = [dstDir stringByAppendingPathComponent:ame484_name];
-        if ([ame484_fmf fileExistsAtPath:ame484_to]) continue;
+        if ([ame484_fmf fileExistsAtPath:ame484_to]) {
+            // ★Task493（P1-2）：顶层同名冲突不再静默跳过——空目录直删，其余归档
+            NSDictionary *ame484_srcAttrs = [ame484_fmf attributesOfItemAtPath:ame484_from error:nil];
+            BOOL ame484_srcIsEmptyDir = NO;
+            if (ame484_srcAttrs && [ame484_srcAttrs fileType] == NSFileTypeDirectory) {
+                NSArray *ame484_srcEntries = [ame484_fmf contentsOfDirectoryAtPath:ame484_from error:nil] ?: @[];
+                ame484_srcIsEmptyDir = (ame484_srcEntries.count == 0);
+            }
+            if (ame484_srcIsEmptyDir) {
+                [ame484_fmf removeItemAtPath:ame484_from error:nil];
+                continue;
+            }
+            if (rootPath.length > 0) {
+                NSString *ame484_conflictTo = [[ame493_conflictArchiveDir(rootPath)
+                    stringByAppendingPathComponent:ame484_name] copy];
+                NSUInteger ame484_seq = 2;
+                while ([ame484_fmf fileExistsAtPath:ame484_conflictTo]) {
+                    ame484_conflictTo = [[ame493_conflictArchiveDir(rootPath)
+                        stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"%@-%lu", ame484_name, (unsigned long)ame484_seq++]] copy];
+                }
+                if ([ame484_fmf moveItemAtPath:ame484_from toPath:ame484_conflictTo error:nil]) {
+                    ame484_conflicted++;
+                    NSLog(@"[Task493] fold conflict archived: %@/%@ -> %@ (dst entry kept, never overwritten)",
+                          srcDir.lastPathComponent, ame484_name, ame484_conflictTo);
+                    continue;
+                }
+            }
+            NSLog(@"[Task493] fold conflict UNRESOLVED (archive move failed): %@ -- dst kept authoritative, src kept in place", ame484_from);
+            continue;
+        }
         if ([ame484_fmf moveItemAtPath:ame484_from toPath:ame484_to error:nil]) ame484_moved++;
     }
+    // ★Task493（P2-6）：空壳判定改零条目（含隐藏）
     NSArray *ame484_left = [ame484_fmf contentsOfDirectoryAtPath:srcDir error:nil] ?: @[];
-    BOOL ame484_empty = YES;
-    for (NSString *ame484_l in ame484_left) {
-        if (![ame484_l hasPrefix:@"."]) { ame484_empty = NO; break; }
-    }
-    if (ame484_empty) [ame484_fmf removeItemAtPath:srcDir error:nil];
+    if (ame484_left.count == 0) [ame484_fmf removeItemAtPath:srcDir error:nil];
+    if (conflictedOut) *conflictedOut = ame484_conflicted;
     return ame484_moved;
 }
 
@@ -606,6 +707,8 @@ static NSInteger ame484_foldMoveIfAbsent(NSString *srcDir, NSString *dstDir) {
 // native/logs 不动）——安卓 Pojav 扁平布局同构；FML 12 game locator 硬要求
 // gameDir 必须直接包含 versions/，隔离形态 gameDir=versions/<vid> 是
 // x9rnO7v 定谳的 "game locator failed" 根因面。
+// ★Task493（P2-1）：根同名在场时不再静默搁浅——vid 项整树归档至
+// instances_conflict-<时间戳>/<vid>/<item>，可追溯可救援。
 static NSInteger ame484_promoteIsolationPayload(NSString *rootPath) {
     NSFileManager *ame484_fmp = NSFileManager.defaultManager;
     NSString *ame484_versions = [rootPath stringByAppendingPathComponent:@"versions"];
@@ -615,7 +718,7 @@ static NSInteger ame484_promoteIsolationPayload(NSString *rootPath) {
         @"servers.dat", @"servers.dat_old", @"usercache.json",
         @"hotbar.nbt", @"realms_persistence.json",
     ];
-    NSInteger ame484_promoted = 0;
+    NSInteger ame484_promoted = 0, ame484_conflicted = 0;
     for (NSString *ame484_vid in [ame484_fmp contentsOfDirectoryAtPath:ame484_versions error:nil] ?: @[]) {
         if ([ame484_vid hasPrefix:@"."]) continue;
         NSString *ame484_vd = [ame484_versions stringByAppendingPathComponent:ame484_vid];
@@ -625,11 +728,567 @@ static NSInteger ame484_promoteIsolationPayload(NSString *rootPath) {
             NSString *ame484_from = [ame484_vd stringByAppendingPathComponent:ame484_item];
             if (![ame484_fmp fileExistsAtPath:ame484_from]) continue;
             NSString *ame484_to = [rootPath stringByAppendingPathComponent:ame484_item];
-            if ([ame484_fmp fileExistsAtPath:ame484_to]) continue;   // 根在场即权威，绝不覆盖
+            if ([ame484_fmp fileExistsAtPath:ame484_to]) {
+                // ★Task493（P2-1）：根在场即权威（绝不覆盖），但 src 项不再静默搁浅
+                NSString *ame484_conflictBase = [ame493_conflictArchiveDir(rootPath)
+                    stringByAppendingPathComponent:ame484_vid];
+                [ame484_fmp createDirectoryAtPath:ame484_conflictBase
+                    withIntermediateDirectories:YES attributes:nil error:nil];
+                NSString *ame484_conflictTo = [ame484_conflictBase stringByAppendingPathComponent:ame484_item];
+                NSUInteger ame484_seq = 2;
+                while ([ame484_fmp fileExistsAtPath:ame484_conflictTo]) {
+                    ame484_conflictTo = [ame484_conflictBase stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"%@-%lu", ame484_item, (unsigned long)ame484_seq++]];
+                }
+                if ([ame484_fmp moveItemAtPath:ame484_from toPath:ame484_conflictTo error:nil]) {
+                    ame484_conflicted++;
+                    NSLog(@"[Task493] isolation payload conflict archived: %@ -> %@", ame484_from, ame484_conflictTo);
+                }
+                continue;
+            }
             if ([ame484_fmp moveItemAtPath:ame484_from toPath:ame484_to error:nil]) ame484_promoted++;
         }
     }
+    if (ame484_conflicted > 0) {
+        NSLog(@"[Task493] isolation payload conflicts archived: %ld item(s) -- root entries kept authoritative", (long)ame484_conflicted);
+    }
     return ame484_promoted;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★Task495-C：旧容器实例数据物理迁移（“尸体收编”）。
+// 病历链：LiveContainer 每次重装宿主容器 UUID 漂移（实锚 7ACEA57C-…→284E7626-…）。
+// Task494（faecb4e2）的 ame494_healLegacyGameDirPath 只收敛了“路径指针”——把存量
+// 配置里指向旧容器的死 gameDir 重托管到当前容器；但旧容器里实际存在的用户数据
+// 文件（mods/saves/config/resourcepacks/shaderpacks/options.txt/...）从未被搬走：
+// 路径全对、mods 目录是空的，FML Mod List 只剩 Minecraft+NeoForge 本体
+// （mclo.gs/htus71C latestlog 定谳）。本 sweep 在启动早期一次性补齐物理搬迁，
+// 纪律：一次性 / 幂等 / 保守——
+//   ① 枚举 /private/var/mobile/Containers/Data/Application/*（除当前宿主容器
+//     UUID 与当前数据根），在候选旧容器下按已知形态找旧数据根：
+//     LC guest 形态 Documents/Data/Application/<guest>/Documents 下的
+//     minecraft / .minecraft / instances（实例父形态）/ Library/Application
+//     Support/minecraft（483 代 lasm），直连形态 Documents 下同款；
+//   ② 指纹门：旧 home 层须有本启动器家族 marker（latestlog.txt/controlmap/
+//     accounts/Prisma2/launcher_preferences*.plist/...）才认领——防误吞其他
+//     App 容器里的同名 minecraft 目录；再加内容门（白名单项至少一项在场）。
+//   ③ 白名单 deep-merge 进当前单根（对齐本文件 ame484_promoteIsolationPayload
+//     既有清单，扩充 coremods/kubejs——NeoForge coremods 与 KubeJS 脚本同为
+//     用户内容；versions/assets/libraries 等下载类 payload 与
+//     launcher_profiles.json（注册表指针归 Task484/494 重写链管辖）明确不在
+//     搬移面）：当前根缺席 → 整项 move（rename 跨容器失败则 copy+unlink，
+//     copy 先实点校验文件数/字节数相等后才摘源）；当前根同名在场 → 绝不
+//     覆盖，冲突项整条目归档至当前根 ame495_migrated_archive/<ts>/<相对路径>
+//     （Task493 instances_conflict 惯例同构），目录递归合并、冲突叶项各自归档。
+//   ④ 幂等：当前数据根写 ame495_migrate.done（JSON：每旧根 → 源容器 UUID/
+//     统计），已处理旧根下次启动零开销跳过；发现标记外的新旧容器 UUID 照常
+//     收编并追加记录。
+//   ⑤ 全程不删除旧容器原始数据（move 失败保留原文件；copy+unlink 只在实点
+//     校验通过后摘源）。任何失败只打日志，绝不阻塞启动。
+// 调用点：main() 内 init_setupPCLLayout 之后（Task484 单根 + POJAV_GAME_DIR
+// 已落位、PCL 布局收敛完成）、PLProfiles updateCurrent / ame353 校验链之前。
+// ═══════════════════════════════════════════════════════════════════════════
+
+// 白名单（对齐本文件 ame484_promoteIsolationPayload 既有清单；扩充 coremods/kubejs）
+static NSArray<NSString *> *ame495_whitelistItems(void) {
+    return @[
+        @"mods", @"saves", @"config", @"resourcepacks", @"shaderpacks",
+        @"coremods", @"kubejs", @"screenshots", @"crash-reports",
+        @"options.txt", @"servers.dat", @"servers.dat_old",
+        @"usercache.json", @"hotbar.nbt", @"realms_persistence.json",
+    ];
+}
+
+// 旧 home 层指纹 marker（任一在场即认定“本启动器家族的数据容器”）。
+// 取材均为本启动器启动链在 POJAV_HOME 层落位的实锚文件/目录（init_* 系列产物）。
+static NSArray<NSString *> *ame495_homeFingerprints(void) {
+    return @[
+        @"latestlog.txt", @"controlmap", @"accounts", @"Prisma2",
+        @"ame316_filelayout.done", @".ame321_upgrade_record.plist",
+        @"resolv.conf", @"java_runtimes", @"customcontrols",
+        @"launcher_preferences.plist", @"launcher_preferences_v2.plist",
+    ];
+}
+
+// ★Task495-C 统计账（moved/archived = 文件/条目计数，bytes = 搬移+归档实点字节）
+typedef struct {
+    NSInteger moved;          // 成功搬入当前根的文件数（文件粒度实点）
+    NSInteger archived;       // 冲突归档成功条目数
+    NSInteger skipped;        // move+copy 双失败（原文件保留原地）条目数
+    NSInteger conflicts;      // 同名冲突 encounter 总数（含归档失败）
+    unsigned long long bytes; // 搬移+归档字节合计（目录树实点统计）
+} ame495_stats_t;
+
+// 目录树实点统计（copy 校验与 bytes 记账共用；enumeratorAtPath 不跟随 symlink）
+static void ame495_treeStats(NSString *path, NSFileManager *ame495_fm,
+                             NSInteger *filesOut, unsigned long long *bytesOut) {
+    NSInteger ame495_n = 0;
+    unsigned long long ame495_b = 0;
+    NSDirectoryEnumerator *ame495_enum = [ame495_fm enumeratorAtPath:path];
+    NSString *ame495_rel;
+    while ((ame495_rel = [ame495_enum nextObject])) {
+        NSDictionary *ame495_a = [ame495_fm attributesOfItemAtPath:
+            [path stringByAppendingPathComponent:ame495_rel] error:nil];
+        if (!ame495_a) continue;
+        if ([ame495_a[NSFileType] isEqualToString:NSFileTypeDirectory]) continue;
+        ame495_n++;
+        ame495_b += [ame495_a[NSFileSize] unsignedLongLongValue];
+    }
+    if (filesOut) *filesOut = ame495_n;
+    if (bytesOut) *bytesOut = ame495_b;
+}
+
+// 单条目实点审计：文件 → 1 文件/字节数；目录 → 树内文件数/总字节（一次性迁移
+// 可接受的 O(N) 遍历；marker 记账与 copy 校验共用同一实现，口径恒一致）。
+static void ame495_itemAudit(NSString *path, NSFileManager *ame495_fm,
+                             NSInteger *filesOut, unsigned long long *bytesOut) {
+    NSDictionary *ame495_a = [ame495_fm attributesOfItemAtPath:path error:nil];
+    if (!ame495_a) { if (filesOut) *filesOut = 0; if (bytesOut) *bytesOut = 0; return; }
+    if ([ame495_a[NSFileType] isEqualToString:NSFileTypeDirectory]) {
+        ame495_treeStats(path, ame495_fm, filesOut, bytesOut);
+        return;
+    }
+    if (filesOut) *filesOut = 1;
+    if (bytesOut) *bytesOut = [ame495_a[NSFileSize] unsignedLongLongValue];
+}
+
+// 保源搬移原语：① rename（同卷同用户跨容器目录 rename 通常一步到位，原子）；
+// ② 失败降级 copy+unlink——copy 成功且实点校验（文件：字节数相等；目录：文件
+// 数+字节数相等）通过才摘源；校验不过删除残拷贝、保留旧容器原文件（绝不裸删）。
+static BOOL ame495_movePreservingSource(NSString *src, NSString *dst, NSFileManager *ame495_fm) {
+    if ([ame495_fm moveItemAtPath:src toPath:dst error:nil]) return YES;
+    if ([ame495_fm copyItemAtPath:src toPath:dst error:nil]) {
+        NSDictionary *ame495_sa = [ame495_fm attributesOfItemAtPath:src error:nil];
+        BOOL ame495_ok = NO;
+        if (ame495_sa && [ame495_sa[NSFileType] isEqualToString:NSFileTypeDirectory]) {
+            NSInteger ame495_sn = 0, ame495_dn = 0;
+            unsigned long long ame495_sb = 0, ame495_db = 0;
+            ame495_treeStats(src, ame495_fm, &ame495_sn, &ame495_sb);
+            ame495_treeStats(dst, ame495_fm, &ame495_dn, &ame495_db);
+            ame495_ok = (ame495_sn == ame495_dn && ame495_sb == ame495_db);
+        } else {
+            NSDictionary *ame495_da = [ame495_fm attributesOfItemAtPath:dst error:nil];
+            ame495_ok = ame495_sa && ame495_da
+                && [ame495_sa[NSFileSize] unsignedLongLongValue]
+                   == [ame495_da[NSFileSize] unsignedLongLongValue];
+        }
+        if (ame495_ok) {
+            [ame495_fm removeItemAtPath:src error:nil];
+            return YES;
+        }
+        NSLog(@"[Task495-C] copy verify FAILED (count/bytes mismatch) -- dst copy removed, source kept in place: %@", src);
+        [ame495_fm removeItemAtPath:dst error:nil];
+    }
+    return NO;
+}
+
+// 冲突归档：src 整条目搬移至 archiveBase/<rel>[-N]（Task493 instances_conflict
+// 同构：同轮共享 <ts> 目录、同名顺序 -2/-3…；目录结构保持相对路径）。
+// rename 失败（极端跨卷）降级保源 copy。返回最终归档路径；失败返回 nil 且
+// 原文件保留原地——归档本身绝不能弄丢数据。
+static NSString *ame495_archiveConflict(NSString *src, NSString *relPath,
+                                        NSString *archiveBase, NSFileManager *ame495_fm) {
+    if (archiveBase.length == 0 || relPath.length == 0) return nil;
+    NSString *ame495_to = [archiveBase stringByAppendingPathComponent:relPath];
+    NSUInteger ame495_seq = 2;
+    while ([ame495_fm fileExistsAtPath:ame495_to]) {
+        ame495_to = [archiveBase stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@-%lu", relPath, (unsigned long)ame495_seq++]];
+    }
+    [ame495_fm createDirectoryAtPath:[ame495_to stringByDeletingLastPathComponent]
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    if ([ame495_fm moveItemAtPath:src toPath:ame495_to error:nil]) return ame495_to;
+    if (ame495_movePreservingSource(src, ame495_to, ame495_fm)) return ame495_to;
+    NSLog(@"[Task495-C] conflict archive FAILED -- item kept in old container (never deleted): %@", src);
+    return nil;
+}
+
+// deep-merge：srcDir → dstDir 递归并入（现役根权威，绝不覆盖）。
+//   叶子缺席 → move（保源原语）；叶子同名 → 双方皆目录递归，否则整条目冲突
+//   归档；src 侧搬空（零条目含隐藏，Task493 P2-6 空壳判定同款）才摘壳，
+//   残留冲突项绝不删。item = 归属白名单键（mods/saves/...，perItem 文件计数）。
+static void ame495_mergeTree(NSString *srcDir, NSString *dstDir, NSString *relPrefix,
+                             NSString *item, NSString *archiveBase,
+                             NSFileManager *ame495_fm, ame495_stats_t *st,
+                             NSMutableDictionary<NSString *, NSNumber *> *perItem) {
+    if (![ame495_fm fileExistsAtPath:dstDir]) {
+        [ame495_fm createDirectoryAtPath:dstDir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    for (NSString *ame495_name in [ame495_fm contentsOfDirectoryAtPath:srcDir error:nil] ?: @[]) {
+        if (ame495_name.length == 0) continue;
+        NSString *ame495_from = [srcDir stringByAppendingPathComponent:ame495_name];
+        NSString *ame495_to = [dstDir stringByAppendingPathComponent:ame495_name];
+        NSString *ame495_rel = relPrefix.length > 0
+            ? [NSString stringWithFormat:@"%@/%@", relPrefix, ame495_name] : ame495_name;
+        if (![ame495_fm fileExistsAtPath:ame495_to]) {
+            NSInteger ame495_n = 0;
+            unsigned long long ame495_b = 0;
+            if ([ame495_fm moveItemAtPath:ame495_from toPath:ame495_to error:nil]
+                || ame495_movePreservingSource(ame495_from, ame495_to, ame495_fm)) {
+                ame495_itemAudit(ame495_to, ame495_fm, &ame495_n, &ame495_b);
+                st->moved += ame495_n;
+                st->bytes += ame495_b;
+                perItem[item] = @([perItem[item] integerValue] + ame495_n);
+            } else {
+                st->skipped++;
+                NSLog(@"[Task495-C] leaf move FAILED (rename+copy) -- kept in old container (never deleted): %@", ame495_from);
+            }
+            continue;
+        }
+        NSDictionary *ame495_fa = [ame495_fm attributesOfItemAtPath:ame495_from error:nil];
+        BOOL ame495_fDir = ame495_fa && [ame495_fa[NSFileType] isEqualToString:NSFileTypeDirectory];
+        NSDictionary *ame495_ta = [ame495_fm attributesOfItemAtPath:ame495_to error:nil];
+        BOOL ame495_tDir = ame495_ta && [ame495_ta[NSFileType] isEqualToString:NSFileTypeDirectory];
+        if (ame495_fDir && ame495_tDir) {
+            ame495_mergeTree(ame495_from, ame495_to, ame495_rel, item, archiveBase, ame495_fm, st, perItem);
+            continue;
+        }
+        // 叶子同名冲突（file vs file / 类型不一）：现役根权威，整条目归档
+        st->conflicts++;
+        NSString *ame495_arch = ame495_archiveConflict(ame495_from, ame495_rel, archiveBase, ame495_fm);
+        if (ame495_arch) {
+            st->archived++;
+            NSInteger ame495_na = 0;
+            unsigned long long ame495_ba = 0;
+            ame495_itemAudit(ame495_arch, ame495_fm, &ame495_na, &ame495_ba);
+            st->bytes += ame495_ba;
+            NSLog(@"[Task495-C] conflict archived (dst entry kept, never overwritten): %@ -> %@", ame495_from, ame495_arch);
+        } else {
+            st->skipped++;
+        }
+    }
+    NSArray *ame495_left = [ame495_fm contentsOfDirectoryAtPath:srcDir error:nil] ?: @[];
+    if (ame495_left.count == 0) [ame495_fm removeItemAtPath:srcDir error:nil];
+}
+
+// 单白名单项搬移决策树：
+//   当前根缺席 → 整项 move（保源原语）；在场且双方皆目录 → deep-merge；
+//   在场但类型不一（file vs dir / file vs file）→ 整项冲突归档（现役根权威）。
+// relPrefix 归档相对路径前缀（顶层项 = @""，实例嵌套项 = instances/<实例名>）。
+static void ame495_migrateOneItem(NSString *src, NSString *item, NSString *relPrefix,
+                                  NSString *curRoot, NSString *archiveBase,
+                                  NSFileManager *ame495_fm, ame495_stats_t *st,
+                                  NSMutableDictionary<NSString *, NSNumber *> *perItem) {
+    if (![ame495_fm fileExistsAtPath:src]) return;
+    NSString *ame495_dst = [curRoot stringByAppendingPathComponent:item];
+    NSString *ame495_rel = relPrefix.length > 0
+        ? [NSString stringWithFormat:@"%@/%@", relPrefix, item] : item;
+
+    if (![ame495_fm fileExistsAtPath:ame495_dst]) {
+        NSInteger ame495_n = 0;
+        unsigned long long ame495_b = 0;
+        if ([ame495_fm moveItemAtPath:src toPath:ame495_dst error:nil]
+            || ame495_movePreservingSource(src, ame495_dst, ame495_fm)) {
+            ame495_itemAudit(ame495_dst, ame495_fm, &ame495_n, &ame495_b);
+            st->moved += ame495_n;
+            st->bytes += ame495_b;
+            perItem[item] = @([perItem[item] integerValue] + ame495_n);
+        } else {
+            st->skipped++;
+            NSLog(@"[Task495-C] item move FAILED (rename+copy) -- kept in old container (never deleted): %@", src);
+        }
+        return;
+    }
+
+    NSDictionary *ame495_sa = [ame495_fm attributesOfItemAtPath:src error:nil];
+    BOOL ame495_sDir = ame495_sa && [ame495_sa[NSFileType] isEqualToString:NSFileTypeDirectory];
+    NSDictionary *ame495_da = [ame495_fm attributesOfItemAtPath:ame495_dst error:nil];
+    BOOL ame495_dDir = ame495_da && [ame495_da[NSFileType] isEqualToString:NSFileTypeDirectory];
+    if (ame495_sDir && ame495_dDir) {
+        ame495_mergeTree(src, ame495_dst, ame495_rel, item, archiveBase, ame495_fm, st, perItem);
+        return;
+    }
+    st->conflicts++;
+    NSString *ame495_arch = ame495_archiveConflict(src, ame495_rel, archiveBase, ame495_fm);
+    if (ame495_arch) {
+        st->archived++;
+        NSInteger ame495_na = 0;
+        unsigned long long ame495_ba = 0;
+        ame495_itemAudit(ame495_arch, ame495_fm, &ame495_na, &ame495_ba);
+        st->bytes += ame495_ba;
+        NSLog(@"[Task495-C] conflict archived (dst entry kept, never overwritten): %@ -> %@", src, ame495_arch);
+    } else {
+        st->skipped++;
+    }
+}
+
+// 单旧根 → 当前根内容搬移：
+//   ① 顶层白名单项（minecraft / .minecraft / lasm 形态根）；
+//   ② 根内嵌 instances/<实例>/ 白名单项（实例层级折平并入单根——Task484
+//     instances 收编语义同构，冲突归档路径保留 instances/<实例名>/<项> 结构）；
+//   ③ 实例父形态根（根即 instances/，<名>/ 即实例层）。
+static void ame495_migrateRootContent(NSString *oldRoot, NSString *curRoot,
+                                      NSString *archiveBase, NSFileManager *ame495_fm,
+                                      ame495_stats_t *st,
+                                      NSMutableDictionary<NSString *, NSNumber *> *perItem) {
+    for (NSString *ame495_item in ame495_whitelistItems()) {
+        ame495_migrateOneItem([oldRoot stringByAppendingPathComponent:ame495_item],
+                              ame495_item, @"", curRoot, archiveBase,
+                              ame495_fm, st, perItem);
+    }
+    BOOL ame495_parentForm = [oldRoot.lastPathComponent caseInsensitiveCompare:@"instances"] == NSOrderedSame;
+    NSString *ame495_instDir = ame495_parentForm
+        ? oldRoot : [oldRoot stringByAppendingPathComponent:@"instances"];
+    for (NSString *ame495_name in [ame495_fm contentsOfDirectoryAtPath:ame495_instDir error:nil] ?: @[]) {
+        if ([ame495_name hasPrefix:@"."]) continue;
+        NSString *ame495_inst = [ame495_instDir stringByAppendingPathComponent:ame495_name];
+        BOOL ame495_isDir = NO;
+        if (![ame495_fm fileExistsAtPath:ame495_inst isDirectory:&ame495_isDir] || !ame495_isDir) continue;
+        for (NSString *ame495_item in ame495_whitelistItems()) {
+            ame495_migrateOneItem([ame495_inst stringByAppendingPathComponent:ame495_item],
+                                  ame495_item,
+                                  [NSString stringWithFormat:@"instances/%@", ame495_name],
+                                  curRoot, archiveBase, ame495_fm, st, perItem);
+        }
+    }
+}
+
+// POJAV_HOME 形态下首个 Containers/Data/Application/<uuid> 段（= LiveContainer
+// 宿主容器 UUID；直连安装形态即本 App 自身容器 UUID）。
+static NSString *ame495_firstContainerUuid(NSString *path) {
+    NSArray<NSString *> *ame495_c = path.pathComponents;
+    for (NSUInteger ame495_i = 0; ame495_i + 3 < ame495_c.count; ame495_i++) {
+        if ([ame495_c[ame495_i] isEqualToString:@"Containers"]
+            && [ame495_c[ame495_i + 1] isEqualToString:@"Data"]
+            && [ame495_c[ame495_i + 2] isEqualToString:@"Application"]) {
+            return ame495_c[ame495_i + 3];
+        }
+    }
+    return nil;
+}
+
+// 指纹门：旧 home 层有任一启动器家族 marker 才认领（防误吞其他 App 容器数据）。
+static BOOL ame495_homeHasFingerprint(NSString *homeBase, NSFileManager *ame495_fm) {
+    for (NSString *ame495_m in ame495_homeFingerprints()) {
+        if ([ame495_fm fileExistsAtPath:[homeBase stringByAppendingPathComponent:ame495_m]]) return YES;
+    }
+    return NO;
+}
+
+// 单白名单项数据判定：文件在场即算；目录须非空（零条目含隐藏）——空 mods/ 壳
+// 不算数据，防旧容器“空根”过早 seal 幂等标记（Task493 P2-6 空壳判定同款）。
+static BOOL ame495_itemHasData(NSString *path, NSFileManager *ame495_fm) {
+    BOOL ame495_isDir = NO;
+    if (![ame495_fm fileExistsAtPath:path isDirectory:&ame495_isDir]) return NO;
+    if (!ame495_isDir) return YES;
+    return ([ame495_fm contentsOfDirectoryAtPath:path error:nil] ?: @[]).count > 0;
+}
+
+// 内容门：根内（顶层 / instances/<实例>/ / 实例父形态根 <名>/）存在任一“有数据”
+// 的白名单项（ame495_itemHasData 判定）。
+static BOOL ame495_rootHasContent(NSString *rootStd, NSFileManager *ame495_fm) {
+    NSArray<NSString *> *ame495_items = ame495_whitelistItems();
+    for (NSString *ame495_item in ame495_items) {
+        if (ame495_itemHasData([rootStd stringByAppendingPathComponent:ame495_item], ame495_fm)) return YES;
+    }
+    BOOL ame495_parentForm = [rootStd.lastPathComponent caseInsensitiveCompare:@"instances"] == NSOrderedSame;
+    NSMutableArray<NSString *> *ame495_bases = [NSMutableArray array];
+    if (ame495_parentForm) {
+        [ame495_bases addObject:rootStd];
+    } else {
+        NSString *ame495_inst = [rootStd stringByAppendingPathComponent:@"instances"];
+        if ([ame495_fm fileExistsAtPath:ame495_inst]) [ame495_bases addObject:ame495_inst];
+    }
+    for (NSString *ame495_base in ame495_bases) {
+        for (NSString *ame495_name in [ame495_fm contentsOfDirectoryAtPath:ame495_base error:nil] ?: @[]) {
+            if ([ame495_name hasPrefix:@"."]) continue;
+            for (NSString *ame495_item in ame495_items) {
+                if (ame495_itemHasData([[ame495_base stringByAppendingPathComponent:ame495_name]
+                    stringByAppendingPathComponent:ame495_item], ame495_fm)) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// 旧数据根形态探测：homeBase/<subPath> 存在且为目录 → standardized 路径；
+// 防自噬（等于/含于当前根一律不认领）。
+static NSString *ame495_probeRootInHome(NSString *homeBase, NSString *subPath,
+                                        NSString *curRootStd, NSFileManager *ame495_fm) {
+    if (homeBase.length == 0 || subPath.length == 0) return nil;
+    NSString *ame495_root = [homeBase stringByAppendingPathComponent:subPath];
+    BOOL ame495_isDir = NO;
+    if (![ame495_fm fileExistsAtPath:ame495_root isDirectory:&ame495_isDir] || !ame495_isDir) return nil;
+    NSString *ame495_std = [ame495_root stringByResolvingSymlinksInPath];
+    if (ame495_std.length == 0) return nil;
+    if ([ame495_std isEqualToString:curRootStd]) return nil;
+    if ([ame495_std hasPrefix:[curRootStd stringByAppendingString:@"/"]]) return nil;
+    if ([curRootStd hasPrefix:[ame495_std stringByAppendingString:@"/"]]) return nil;
+    return ame495_std;
+}
+
+// ★Task495-C 主入口：枚举兄弟容器 → 逐形态探测（指纹/内容双门）→ 逐根搬移
+// → ame495_migrate.done 逐根落账。全程失败只打日志不阻塞启动。
+static void ame495_migrateLegacyContainerData(void) {
+    const char *ame495_homeC = getenv("POJAV_HOME");
+    if (!ame495_homeC || !*ame495_homeC) return;
+    NSString *ame495_home = @(ame495_homeC);
+    const char *ame495_gdC = getenv("POJAV_GAME_DIR");
+    NSString *ame495_curRoot = (ame495_gdC && *ame495_gdC)
+        ? @(ame495_gdC)
+        : [ame495_home stringByAppendingPathComponent:@"minecraft"];
+    NSString *ame495_curRootStd = [ame495_curRoot stringByResolvingSymlinksInPath];
+    if (ame495_curRootStd.length == 0) return;
+    NSFileManager *ame495_fm = [NSFileManager defaultManager];
+
+    // 自识宿主容器 UUID（POJAV_HOME 首个 Containers/Data/Application 段）；
+    // 无法自识（路径形态异常）→ 保守放弃，绝不盲扫
+    NSString *ame495_hostUuid = ame495_firstContainerUuid(ame495_home);
+    if (ame495_hostUuid.length == 0) {
+        NSLog(@"[Task495-C] cannot self-identify host container UUID from POJAV_HOME -- sweep skipped (conservative)");
+        return;
+    }
+
+    NSString *ame495_appsRoot = @"/private/var/mobile/Containers/Data/Application";
+    NSArray<NSString *> *ame495_appDirs = [ame495_fm contentsOfDirectoryAtPath:ame495_appsRoot error:nil];
+    if (ame495_appDirs.count == 0) {
+        NSLog(@"[Task495-C] sibling container enumeration unavailable (sandboxed?) -- sweep skipped");
+        return;
+    }
+
+    // 幂等标记（当前数据根/ame495_migrate.done；JSON 每根追加式落账）
+    NSString *ame495_markerPath = [ame495_curRootStd stringByAppendingPathComponent:@"ame495_migrate.done"];
+    NSMutableDictionary *ame495_marker = nil;
+    {
+        NSData *ame495_raw = [NSData dataWithContentsOfFile:ame495_markerPath];
+        id ame495_json = ame495_raw
+            ? [NSJSONSerialization JSONObjectWithData:ame495_raw
+                options:NSJSONReadingMutableContainers error:nil] : nil;
+        if ([ame495_json isKindOfClass:[NSMutableDictionary class]]) ame495_marker = ame495_json;
+        else if ([ame495_json isKindOfClass:[NSDictionary class]]) ame495_marker = [ame495_json mutableCopy];
+    }
+    if (!ame495_marker) ame495_marker = [NSMutableDictionary dictionary];
+    id ame495_ro = ame495_marker[@"roots"];
+    NSMutableDictionary *ame495_rootRecords = [ame495_ro isKindOfClass:[NSDictionary class]]
+        ? [ame495_ro mutableCopy] : [NSMutableDictionary dictionary];
+
+    NSDateFormatter *ame495_fmt = [[NSDateFormatter alloc] init];
+    ame495_fmt.dateFormat = @"yyyyMMdd-HHmmss";
+    ame495_fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *ame495_ts = [ame495_fmt stringFromDate:[NSDate date]];
+    NSString *ame495_archiveBase = [[ame495_curRootStd stringByAppendingPathComponent:
+        @"ame495_migrated_archive"] stringByAppendingPathComponent:ame495_ts];
+
+    ame495_stats_t ame495_total = {0, 0, 0, 0, 0};
+    NSInteger ame495_rootsDone = 0, ame495_rootsSkipped = 0;
+    NSMutableDictionary<NSString *, NSNumber *> *ame495_perItemTotal = [NSMutableDictionary dictionary];
+    NSInteger ame495_siblingCount = 0;
+
+    for (NSString *ame495_uuid in ame495_appDirs) {
+        if (![ame495_uuid isKindOfClass:[NSString class]] || ame495_uuid.length == 0) continue;
+        if ([ame495_uuid caseInsensitiveCompare:ame495_hostUuid] == NSOrderedSame) continue; // 当前宿主容器跳过
+        ame495_siblingCount++;
+        NSString *ame495_container = [ame495_appsRoot stringByAppendingPathComponent:ame495_uuid];
+
+        // home 基座展开：
+        //   A. LiveContainer guest 形态 Documents/Data/Application/<guest>/Documents
+        //   B. 直连形态 Documents
+        NSMutableArray<NSString *> *ame495_homes = [NSMutableArray array];
+        NSString *ame495_lcData = [ame495_container stringByAppendingPathComponent:@"Documents/Data/Application"];
+        for (NSString *ame495_guest in [ame495_fm contentsOfDirectoryAtPath:ame495_lcData error:nil] ?: @[]) {
+            NSString *ame495_h = [[ame495_lcData stringByAppendingPathComponent:ame495_guest]
+                stringByAppendingPathComponent:@"Documents"];
+            if ([ame495_fm fileExistsAtPath:ame495_h]) [ame495_homes addObject:ame495_h];
+        }
+        NSString *ame495_directHome = [ame495_container stringByAppendingPathComponent:@"Documents"];
+        if ([ame495_fm fileExistsAtPath:ame495_directHome]) [ame495_homes addObject:ame495_directHome];
+
+        for (NSString *ame495_homeBase in ame495_homes) {
+            if (!ame495_homeHasFingerprint(ame495_homeBase, ame495_fm)) continue;
+            NSArray<NSString *> *ame495_forms = @[
+                @"minecraft", @".minecraft", @"instances",
+                @"Library/Application Support/minecraft", // 483 代 lasm 旧根
+            ];
+            for (NSString *ame495_form in ame495_forms) {
+                NSString *ame495_oldRoot = ame495_probeRootInHome(ame495_homeBase, ame495_form,
+                                                                  ame495_curRootStd, ame495_fm);
+                if (!ame495_oldRoot) continue;
+                if (!ame495_rootHasContent(ame495_oldRoot, ame495_fm)) continue;
+                // 幂等闸门：marker 已记旧根（含同容器多形态去重——.minecraft 符号
+                // 链解析后与 minecraft 同 std 键）→ 零开销跳过
+                if (ame495_rootRecords[ame495_oldRoot]) {
+                    ame495_rootsSkipped++;
+                    NSLog(@"[Task495-C] legacy root already migrated (marker) -- skipped: %@", ame495_oldRoot);
+                    continue;
+                }
+                NSLog(@"[Task495-C] legacy root adopted: %@ -> %@ (container %@)",
+                      ame495_oldRoot, ame495_curRootStd, ame495_uuid);
+                ame495_stats_t ame495_st = {0, 0, 0, 0, 0};
+                NSMutableDictionary<NSString *, NSNumber *> *ame495_perItem = [NSMutableDictionary dictionary];
+                @try {
+                    ame495_migrateRootContent(ame495_oldRoot, ame495_curRootStd, ame495_archiveBase,
+                                              ame495_fm, &ame495_st, ame495_perItem);
+                } @catch (NSException *ame495_e) {
+                    NSLog(@"[Task495-C] legacy root migration exception %@ (%@) -- continuing",
+                          ame495_e.name, ame495_e.reason);
+                }
+                ame495_rootsDone++;
+                ame495_total.moved += ame495_st.moved;
+                ame495_total.archived += ame495_st.archived;
+                ame495_total.skipped += ame495_st.skipped;
+                ame495_total.conflicts += ame495_st.conflicts;
+                ame495_total.bytes += ame495_st.bytes;
+                for (NSString *ame495_k in ame495_perItem) {
+                    ame495_perItemTotal[ame495_k] = @([ame495_perItemTotal[ame495_k] integerValue]
+                        + [ame495_perItem[ame495_k] integerValue]);
+                }
+                NSLog(@"[Task495-C] legacy root migrated: src=%@ dst=%@ moved=%ld archived=%ld conflicts=%ld skipped=%ld bytes=%llu",
+                      ame495_oldRoot, ame495_curRootStd, (long)ame495_st.moved, (long)ame495_st.archived,
+                      (long)ame495_st.conflicts, (long)ame495_st.skipped, ame495_st.bytes);
+                if (ame495_st.skipped > 0) {
+                    // ★Task493 P1-1「失败永不掩埋」同款纪律：有 skipped 残留（move/copy
+                    //   双失败项仍在旧容器）→ 本根不落 marker，下轮按磁盘实况续搬
+                    NSLog(@"[Task495-C] legacy root migration incomplete (skipped=%ld) -- marker NOT written, will retry next launch: %@",
+                          (long)ame495_st.skipped, ame495_oldRoot);
+                } else {
+                    // marker 追加（每根落账一次；写失败时下轮按磁盘实况重扫天然幂等——
+                    // 已搬空项不再在场，残留项走同一决策树续搬）
+                    ame495_rootRecords[ame495_oldRoot] = @{
+                        @"container": ame495_uuid,
+                        @"at": ame495_ts,
+                        @"moved": @(ame495_st.moved),
+                        @"archived": @(ame495_st.archived),
+                        @"conflicts": @(ame495_st.conflicts),
+                        @"skipped": @(ame495_st.skipped),
+                        @"bytes": @(ame495_st.bytes),
+                    };
+                    ame495_marker[@"roots"] = ame495_rootRecords;
+                    ame495_marker[@"schema"] = @"prisma.ame495-legacy-data-migration/1";
+                    ame495_marker[@"markerFile"] = @"ame495_migrate.done";
+                    ame495_marker[@"updated"] = ame495_ts;
+                    NSData *ame495_out = [NSJSONSerialization dataWithJSONObject:ame495_marker
+                        options:NSJSONWritingPrettyPrinted error:nil];
+                    if (ame495_out) [ame495_out writeToFile:ame495_markerPath atomically:YES];
+                }
+            }
+        }
+    }
+
+    if (ame495_rootsDone == 0 && ame495_rootsSkipped == 0) {
+        NSLog(@"[Task495-C] legacy data migration: no legacy container roots found (siblings=%ld, host=%@)",
+              (long)ame495_siblingCount, ame495_hostUuid);
+        return;
+    }
+    if (ame495_rootsSkipped > 0) {
+        NSLog(@"[Task495-C] legacy roots skipped by idempotent marker: %ld", (long)ame495_rootsSkipped);
+    }
+    NSLog(@"[Task495-C] legacy data migration done: roots=%ld mods=%ld saves=%ld config=%ld conflicts=%ld archived=%ld skipped=%ld marker=ame495_migrate.done",
+          (long)ame495_rootsDone,
+          (long)[ame495_perItemTotal[@"mods"] integerValue],
+          (long)[ame495_perItemTotal[@"saves"] integerValue],
+          (long)[ame495_perItemTotal[@"config"] integerValue],
+          (long)ame495_total.conflicts, (long)ame495_total.archived, (long)ame495_total.skipped);
+    NSMutableArray<NSString *> *ame495_detail = [NSMutableArray array];
+    for (NSString *ame495_k in ame495_perItemTotal) {
+        if ([ame495_k isEqualToString:@"mods"] || [ame495_k isEqualToString:@"saves"]
+            || [ame495_k isEqualToString:@"config"]) continue;
+        NSInteger ame495_v = [ame495_perItemTotal[ame495_k] integerValue];
+        if (ame495_v > 0) [ame495_detail addObject:[NSString stringWithFormat:@"%@=%ld", ame495_k, (long)ame495_v]];
+    }
+    if (ame495_detail.count > 0) {
+        NSLog(@"[Task495-C] other items migrated: %@ (bytes=%llu)",
+              [ame495_detail componentsJoinedByString:@" "], ame495_total.bytes);
+    }
 }
 
 void init_setupMultiDir() {
@@ -664,76 +1323,150 @@ void init_setupMultiDir() {
         NSString *ame484_marker = [ame484_rootPath stringByAppendingPathComponent:@".ame484_single_root"];
         NSString *ame484_aliasPath = [NSString stringWithFormat:@"%s/.ame287_forge_root", home];
         NSString *ame484_instPath = [@(home ?: "") stringByAppendingPathComponent:@"instances"];
+        NSString *ame484_dotMCPath = [NSString stringWithFormat:@"%s/.minecraft", home];
         NSString *ame484_oldMarker = [@(home ?: "") stringByAppendingPathComponent:@".ame483_single_root"];
-        BOOL ame484_sourcesPresent =
-            [ame484_mfm fileExistsAtPath:lasmPath] ||
-            [ame484_mfm fileExistsAtPath:ame484_aliasPath] ||
-            [ame484_mfm fileExistsAtPath:ame484_instPath];
-        if (!ame484_sourcesPresent) {
-            // 幂等直通：单根已达成
-            if (![ame484_mfm fileExistsAtPath:ame484_marker]) {
-                [@"" writeToFile:ame484_marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                NSLog(@"[Task484] single-root marker written -> %@", ame484_marker);
-            }
-            [ame484_mfm removeItemAtPath:ame484_oldMarker error:nil];   // 旧代 marker 清理
-        } else {
-            NSInteger ame484_foldedLasm = 0, ame484_foldedAlias = 0, ame484_foldedInst = 0;
-            NSInteger ame484_promoted = 0, ame484_profiles = 0;
-            // ① 可见别名链摘除（minecraft 曾为 Task319 别名 → 数据实体在 lasm）
+        // ★Task493（P1-1 根修）：幂等语义从「sourcesPresent 记状态」升级为「位图
+        //   记逐步完成」。旧空 marker 在场 = 旧代码已走完一轮收尾（此时隔离
+        //   payload 上提不再重跑——保护 Task484 之后新建的 versions/<vid> 隔离
+        //   数据，Task322 行业通例布局）；但 step6 注册表重写照常补跑（旧代码
+        //   「失败也照写 marker」的悬空债在位图化后按位清偿）。
+        NSMutableDictionary *ame493_steps = ame493_loadSteps(ame484_rootPath);
+        BOOL ame493_legacyDone = [ame484_mfm fileExistsAtPath:ame484_marker];
+        NSInteger ame484_foldedLasm = 0, ame484_foldedAlias = 0, ame484_foldedInst = 0, ame484_foldedDotMC = 0;
+        NSInteger ame484_conflicts = 0, ame484_promoted = 0, ame484_profiles = 0;
+        // ① 可见别名链摘除（minecraft 曾为 Task319 别名 → 数据实体在 lasm）
+        if (!ame493_stepDone(ame493_steps, @"step1_alias_dissolved")) {
             NSString *ame484_rootLink = [ame484_mfm destinationOfSymbolicLinkAtPath:ame484_rootPath error:nil];
             if (ame484_rootLink.length > 0) {
                 [ame484_mfm removeItemAtPath:ame484_rootPath error:nil];
                 [ame484_mfm createDirectoryAtPath:ame484_rootPath withIntermediateDirectories:YES attributes:nil error:nil];
                 NSLog(@"[Task484] single-root migration: visible alias link dissolved (was -> %@)", ame484_rootLink);
             }
-            // ② lasm 收编（483 代旧根；符号链接摘链，真实目录 move-if-absent 并入）
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step1_alias_dissolved");
+        }
+        // ② lasm 收编（483 代旧根；符号链接摘链，真实目录 move-if-absent 并入；
+        //   ★Task493 位图化：lasm 缺席也置位——「已收编」与「从未有过」等价）
+        if (!ame493_stepDone(ame493_steps, @"step2_lasm_folded")) {
             if ([ame484_mfm fileExistsAtPath:lasmPath]) {
                 NSDictionary *ame484_lasmAttrs = [ame484_mfm attributesOfItemAtPath:lasmPath error:nil];
                 if (ame484_lasmAttrs && [ame484_lasmAttrs fileType] == NSFileTypeSymbolicLink) {
                     [ame484_mfm removeItemAtPath:lasmPath error:nil];
                     NSLog(@"[Task484] single-root migration: lasm alias link removed");
                 } else {
-                    ame484_foldedLasm = ame484_foldMoveIfAbsent(lasmPath, ame484_rootPath);
-                    NSLog(@"[Task484] single-root migration: lasm folded (%ld item(s) moved, no overwrite)", (long)ame484_foldedLasm);
+                    NSInteger ame493_c = 0;
+                    ame484_foldedLasm = ame484_foldMoveIfAbsent(lasmPath, ame484_rootPath, ame484_rootPath, &ame493_c);
+                    ame484_conflicts += ame493_c;
+                    NSLog(@"[Task484] single-root migration: lasm folded (%ld item(s) moved, %ld conflict(s) archived, no overwrite)", (long)ame484_foldedLasm, (long)ame493_c);
                 }
             }
-            // ③ 版本隔离形态数据上提（versions/<vid> 内容项 → 根）
-            ame484_promoted = ame484_promoteIsolationPayload(ame484_rootPath);
-            if (ame484_promoted > 0) {
-                NSLog(@"[Task484] single-root migration: isolation payload promoted up (%ld item(s))", (long)ame484_promoted);
-            }
-            // ④ .ame287_forge_root 退役：符号链接摘链；真实目录 move-if-absent 并入
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step2_lasm_folded");
+        }
+        // ③ .ame287_forge_root 退役：符号链接摘链；真实目录 move-if-absent 并入
+        if (!ame493_stepDone(ame493_steps, @"step4_alias287_folded")) {
             if ([ame484_mfm fileExistsAtPath:ame484_aliasPath]) {
                 NSDictionary *ame484_aliasAttrs = [ame484_mfm attributesOfItemAtPath:ame484_aliasPath error:nil];
                 if (ame484_aliasAttrs && [ame484_aliasAttrs fileType] == NSFileTypeSymbolicLink) {
                     [ame484_mfm removeItemAtPath:ame484_aliasPath error:nil];
                     NSLog(@"[Task484] single-root migration: forge alias link removed");
                 } else {
-                    ame484_foldedAlias = ame484_foldMoveIfAbsent(ame484_aliasPath, ame484_rootPath);
-                    NSLog(@"[Task484] single-root migration: forge alias dir folded (%ld item(s))", (long)ame484_foldedAlias);
+                    NSInteger ame493_c = 0;
+                    ame484_foldedAlias = ame484_foldMoveIfAbsent(ame484_aliasPath, ame484_rootPath, ame484_rootPath, &ame493_c);
+                    ame484_conflicts += ame493_c;
+                    NSLog(@"[Task484] single-root migration: forge alias dir folded (%ld item(s), %ld conflict(s) archived)", (long)ame484_foldedAlias, (long)ame493_c);
                 }
             }
-            // ⑤ instances 残余收编（≤482 老设备升级链；空壳直删；摘空即删）
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step4_alias287_folded");
+        }
+        // ④ instances 残余收编（≤482 老设备升级链；空壳直删；摘空即删）
+        if (!ame493_stepDone(ame493_steps, @"step5_instances_folded")) {
             if ([ame484_mfm fileExistsAtPath:ame484_instPath]) {
-                ame484_foldedInst = ame484_foldMoveIfAbsent(ame484_instPath, ame484_rootPath);
-                NSLog(@"[Task484] single-root migration: instances folded (%ld item(s) moved)", (long)ame484_foldedInst);
+                NSInteger ame493_c = 0;
+                ame484_foldedInst = ame484_foldMoveIfAbsent(ame484_instPath, ame484_rootPath, ame484_rootPath, &ame493_c);
+                ame484_conflicts += ame493_c;
+                NSLog(@"[Task484] single-root migration: instances folded (%ld item(s) moved, %ld conflict(s) archived)", (long)ame484_foldedInst, (long)ame493_c);
             }
-            // ⑥ 注册表历史路径重写（现役 + 一层整合包注册表遍）
-            ame484_profiles = ame484_rewriteLegacyPrefixInProfiles(
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step5_instances_folded");
+        }
+        // ⑤ .minecraft 真实目录收编（★Task493 P1-3：旧版「绝不覆盖」只保不收，
+        //   数据整树搁浅判例；真实目录 move-if-absent 并入单根，摘空才删；
+        //   符号链接形态不动——归 init_setupPCLLayout 重指链管辖）
+        if (!ame493_stepDone(ame493_steps, @"step5b_dotmc_folded")) {
+            NSDictionary *ame484_dotMCAttrs = [ame484_mfm attributesOfItemAtPath:ame484_dotMCPath error:nil];
+            if (ame484_dotMCAttrs && [ame484_dotMCAttrs fileType] == NSFileTypeDirectory) {
+                NSInteger ame493_c = 0;
+                ame484_foldedDotMC = ame484_foldMoveIfAbsent(ame484_dotMCPath, ame484_rootPath, ame484_rootPath, &ame493_c);
+                ame484_conflicts += ame493_c;
+                NSLog(@"[Task493] single-root migration: .minecraft real dir folded (%ld item(s) moved, %ld conflict(s) archived)", (long)ame484_foldedDotMC, (long)ame493_c);
+            }
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step5b_dotmc_folded");
+        }
+        // ⑥ 版本隔离形态数据上提（versions/<vid> 内容项 → 根）。★Task493 门控：
+        //   仅「旧代码尚未收尾」的设备执行——已收尾设备重跑会把 Task484 之后
+        //   新建的 versions/<vid> 隔离数据误上提（旧 sourcesPresent 门控语义保持）。
+        if (!ame493_stepDone(ame493_steps, @"step3_payload_promoted")) {
+            if (!ame493_legacyDone) {
+                ame484_promoted = ame484_promoteIsolationPayload(ame484_rootPath);
+                if (ame484_promoted > 0) {
+                    NSLog(@"[Task484] single-root migration: isolation payload promoted up (%ld item(s))", (long)ame484_promoted);
+                }
+            }
+            ame493_setStepDone(ame493_steps, ame484_rootPath, @"step3_payload_promoted");
+        }
+        // ⑦ 注册表历史路径重写（现役 + 一层整合包注册表遍）。★Task493（P1-1）：
+        //   以「明确成功」置位——任一注册表硬失败（-1）则 step6 不置位，
+        //   下轮启动按位补跑；marker 位图不再掩埋写盘失败。
+        if (!ame493_stepDone(ame493_steps, @"step6_registry_rewritten")) {
+            BOOL ame493_regOK = YES;
+            NSInteger ame493_rc = ame484_rewriteLegacyPrefixInProfiles(
                 [ame484_rootPath stringByAppendingPathComponent:@"launcher_profiles.json"],
                 ame484_rootPath, lasmPath);
-            for (NSString *ame484_pack in [ame484_mfm contentsOfDirectoryAtPath:ame484_rootPath error:nil] ?: @[]) {
-                if ([ame484_pack hasPrefix:@"."]) continue;
-                NSString *ame484_packReg = [[ame484_rootPath stringByAppendingPathComponent:ame484_pack]
-                    stringByAppendingPathComponent:@"launcher_profiles.json"];
-                ame484_profiles += ame484_rewriteLegacyPrefixInProfiles(ame484_packReg, ame484_rootPath, lasmPath);
+            if (ame493_rc < 0) {
+                ame493_regOK = NO;
+            } else {
+                ame484_profiles += ame493_rc;
             }
-            // ⑦ 收尾：marker 落根 + 旧代 marker 清理（instances_retired-* 归档绝不回流）
-            [@"" writeToFile:ame484_marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            [ame484_mfm removeItemAtPath:ame484_oldMarker error:nil];
-            NSLog(@"[Task484] single-root migration done: lasm=%ld alias=%ld instances=%ld promoted=%ld profiles=%ld root=%@",
-                  (long)ame484_foldedLasm, (long)ame484_foldedAlias, (long)ame484_foldedInst,
-                  (long)ame484_promoted, (long)ame484_profiles, ame484_rootPath);
+            if (ame493_regOK) {
+                for (NSString *ame484_pack in [ame484_mfm contentsOfDirectoryAtPath:ame484_rootPath error:nil] ?: @[]) {
+                    if ([ame484_pack hasPrefix:@"."]) continue;
+                    NSString *ame484_packReg = [[ame484_rootPath stringByAppendingPathComponent:ame484_pack]
+                        stringByAppendingPathComponent:@"launcher_profiles.json"];
+                    NSInteger ame493_rc2 = ame484_rewriteLegacyPrefixInProfiles(ame484_packReg, ame484_rootPath, lasmPath);
+                    if (ame493_rc2 < 0) { ame493_regOK = NO; break; }
+                    ame484_profiles += ame493_rc2;
+                }
+            }
+            if (ame493_regOK) {
+                ame493_setStepDone(ame493_steps, ame484_rootPath, @"step6_registry_rewritten");
+            } else {
+                NSLog(@"[Task493] single-root migration: registry rewrite FAILED -- step6 bit NOT set, will retry next launch (P1-1: failure no longer masked)");
+            }
+        }
+        // ⑧ 收尾：七步位齐 → sealed 总位 + 兼容空 marker 落位 + 旧代 marker 清理
+        //   （instances_retired-* 归档绝不回流）。位未齐则下轮按位补跑（P1-1）。
+        BOOL ame493_allDone = ame493_stepDone(ame493_steps, @"step1_alias_dissolved")
+            && ame493_stepDone(ame493_steps, @"step2_lasm_folded")
+            && ame493_stepDone(ame493_steps, @"step3_payload_promoted")
+            && ame493_stepDone(ame493_steps, @"step4_alias287_folded")
+            && ame493_stepDone(ame493_steps, @"step5_instances_folded")
+            && ame493_stepDone(ame493_steps, @"step5b_dotmc_folded")
+            && ame493_stepDone(ame493_steps, @"step6_registry_rewritten");
+        if (ame493_allDone) {
+            if (![ame493_steps[@"sealed"] boolValue]) {
+                ame493_steps[@"sealed"] = @YES;
+                NSData *ame493_seal = [NSJSONSerialization dataWithJSONObject:ame493_steps
+                    options:NSJSONWritingPrettyPrinted error:nil];
+                if (ame493_seal) [ame493_seal writeToFile:ame493_stepsMarkerPath(ame484_rootPath) atomically:YES];
+            }
+            if (![ame484_mfm fileExistsAtPath:ame484_marker]) {
+                [@"" writeToFile:ame484_marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                NSLog(@"[Task484] single-root marker written -> %@", ame484_marker);
+            }
+            [ame484_mfm removeItemAtPath:ame484_oldMarker error:nil];   // 旧代 marker 清理
+            NSLog(@"[Task484] single-root migration done: lasm=%ld alias=%ld instances=%ld dotmc=%ld conflicts=%ld promoted=%ld profiles=%ld root=%@",
+                  (long)ame484_foldedLasm, (long)ame484_foldedAlias, (long)ame484_foldedInst, (long)ame484_foldedDotMC,
+                  (long)ame484_conflicts, (long)ame484_promoted, (long)ame484_profiles, ame484_rootPath);
+        } else {
+            NSLog(@"[Task493] single-root migration incomplete -- unfinished step bit(s) persist, will resume next launch (P1-1 bitmap root fix)");
         }
     } @catch (NSException *ame484_e) {
         NSLog(@"[Task484] single-root migration exception %@ (%@) -- continuing", ame484_e.name, ame484_e.reason);
@@ -1013,7 +1746,7 @@ void init_flattenIsolatedGameDirs() {
 }
 
 // ★ Task321（旧版升级自动迁移）：Prisma1（≤6.5.5）原地升级识别 + 快照落档。
-//   前提：两代包名一致（com.prisma-devs.prisma）→ 原地升级 = iOS 容器保留，
+//   前提：两代包名一致（com.prisma-devs.prisma2）→ 原地升级 = iOS 容器保留，
 //   用户数据天然传承；真正需要"迁移"的是布局代差，由紧随其后的
 //   init_setupMultiDir（内含 Task316 共享核心去重/实例扁平化）与
 //   init_setupPCLLayout（AI 归位 Prisma2/AI、providers.json 前摘、
@@ -1204,6 +1937,11 @@ int main(int argc, char *argv[]) {
     init_hookFunctions();
     init_hookUIKitConstructor();
 
+    // ★Task503：匿名信息收集一次性 bootstrap（loadPreferences 之后 = 偏好就绪；
+    //   内部异步 utility 队列：崩溃回填 ≤3 份/轮 → 会话 ping → 离线队列重发，
+    //   全 @try 吞咽永不阻塞启动链；用户关闭态 = 停发 + 队列清空）。
+    [AmeTelemetry ame503_bootstrap];
+
     debugLogEnabled = getPrefBool(@"general.debug_logging");
     NSLog(@"[Debugging] Debug log enabled: %@", debugLogEnabled ? @"YES" : @"NO");
 
@@ -1239,6 +1977,16 @@ int main(int argc, char *argv[]) {
     init_migrateLegacyUpgrade();
     init_setupMultiDir();
     init_setupPCLLayout(); // Task319/320：PCL 风格顶层布局（.minecraft + Prisma2/ 数据目录）+ 数据迁移（Task321 扩：AI 新者为准合并）
+    // ★Task495-C（P1 旧容器实例数据物理迁移）：Task494 只收敛了“路径指针”，旧
+    //   LiveContainer 容器尸体里的用户数据（mods/saves/config/...）从未搬走——
+    //   FML Mod List 只剩 Minecraft+NeoForge 本体的报障根因（mclo.gs/htus71C）。
+    //   此处启动早期一次性 sweep：枚举兄弟容器 → 指纹/内容双门 → 白名单
+    //   deep-merge 进当前单根（不覆盖，冲突归档 ame495_migrated_archive/<ts>/），
+    //   幂等标记 ame495_migrate.done。必须晚于 init_setupMultiDir（Task484 单根
+    //   落位 + POJAV_GAME_DIR 发布）与 init_setupPCLLayout（PCL 布局收敛），
+    //   早于 PLProfiles updateCurrent / ame353 校验链（搬迁后的 mods 对 UI 与
+    //   FML 扫描同帧可见）。
+    ame495_migrateLegacyContainerData();
     init_flattenIsolatedGameDirs(); // Task322④：存量 versions/<id>/game 上提（FCL/HMCL/PCL 混居通例，profile 重指归 ame271）
     toggleIsolatedPref(NO);
     // Task 167：MobileGlues DSA 黑屏反向迁移的【常跑】调用点。原挂载点

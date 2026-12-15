@@ -20,6 +20,7 @@
 #import "ModpackImportService.h" // Task269：升级自动迁移（一实例多文件夹历史遗留合并）
 #import "ModService.h"           // ★ Task271：启动自愈 ame271_selfHealStrandedIsolation
 #import "AmePluginRuntime.h"    // Task317：插件运行时（boot/前后台事件）
+#import "AmeTelemetry.h"        // ★Task507：崩溃分析报告实时收集（通道 A）
 
 extern __weak UIWindow *mainWindow;
 
@@ -394,6 +395,16 @@ static void AmeFGLogSwapStats(NSString *phase) {
     // Task189：激活时兜底重评估一次内容旋转（willConnect 时场景 bounds 尚未
     // 最终确定、且 didUpdateCoordinateSpace 不保证必有回调的窗口场景）。
     [self ame189_applyLandscapeWindowTransform];
+    // ★Task495-B（用户指令：刘海屏安全区"只有第一次启动的时候会识别机型确
+    //   认开不开启"）：首启机型识别挂载点——本点窗口已创建且经 willConnect
+    //   / 首轮布局，keyWindow.safeAreaInsets 可读；函数幂等（哨兵键
+    //   ame494.notch_initialized 保证仅首次写 video.notch_safe_area），每次
+    //   激活调用的常态开销 = 一次哨兵读。insets 未就绪（全零）时函数内部
+    //   自行延后到下次激活，不猜不落哨兵。
+    {
+        [self.window layoutIfNeeded];   // 强制一轮布局，保证 insets 口径就绪
+        ame495b_notchFirstRunInitIfNeeded();
+    }
     // ★ [FG] 上游 d76301816 同步（Task222）：回前台自愈——切后台/多任务切换
     //   期间，SDL 自建的空 UIWindow 与视图 z 序可能被系统重新抬到宿主窗口之上
     //   （Air Task32「空窗黑盖子」），宿主 CAMetalLayer 被整块盖住即表现为回
@@ -781,6 +792,28 @@ static void ame274_presentAfterSettling(UIViewController *presenter, UIViewContr
         }
         ame273_anchor = ame273_host;
         [ame273_host presentViewController:ame273_alert animated:YES completion:nil];
+
+        // ★Task507：崩溃分析报告实时收集（通道 A —— 致命崩溃二次启动弹窗）。
+        //   用户钦定（Dec 10）：把二次启动弹窗的分析也收集进匿名遥测。呈现
+        //   成功即报（与归档同点；呈现失败走异常路径 = 不报不误收），结构化
+        //   字段出站（details ≤10 条每条 ≤300 字），原文日志不出站；总闸门 =
+        //   general.telemetry_enabled（ame503_postJSON 内部执法），离线走队列。
+        NSMutableArray<NSString *> *ame507_details = [NSMutableArray array];
+        for (NSUInteger i = 0; i < details.count && i < 10; i++) {
+            NSString *d = details[i];
+            [ame507_details addObject:(d.length > 300
+                ? [[d substringToIndex:300] stringByAppendingString:@"…"] : d)];
+        }
+        [AmeTelemetry ame503_postCrashAnalysisKind:@"ame273_popup" analysis:@{
+            @"source": @"ame273_popup",
+            @"exitCode": exitCode ?: @"?",
+            @"category": ame437_rawCat ?: @"",
+            @"category_cn": catCn ?: @"",
+            @"category_en": catEn ?: @"",
+            @"headline": headline ?: @"",
+            @"fix": fix ?: @"",
+            @"details": ame507_details,
+        }];
 
         // ★ Task275（P2-b5）：呈现成功后才归档——原"呈现前即归档"在宿主脱窗/
         // 呈现失败时报告永久丢失；防重复打扰语义保留（失败下轮启动重试，

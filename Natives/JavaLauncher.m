@@ -19,6 +19,7 @@
 #import "ZL2GamePath.h" // ★Task473: ZL2 版本隔离系统单入口
 #import "authenticator/ThirdPartyAuthenticator.h"
 #import "NMToast.h"
+#import "AmeTelemetry.h"   // ★Task511：preflight 判决出站（后端可见性缺口根修）
 #import "CrashAnalyzer.h"   // Task218：崩溃识别引擎（hs_err 分型/渲染器归因）
 // 鬼知道为什么copilot要把这玩意加里头……
 
@@ -34,6 +35,7 @@
 #import "installer/ForgeProcessorExecutor.h"   // ★Task467：NeoForge processor 产物保环 Tier B 执行器
 #import "external/UnzipKit/UZKArchive.h"      // ★Task467：installer jar 抽 install_profile.json（NeoForgeDirectInstaller dataFromZip 同源 API）
 #import "PLRendererPluginService.h"   // ★Task429：渲染器插件（§11.4）——仅头文件类型面；消费一律 NSClassFromString 软链，零链接符号依赖
+#include <CommonCrypto/CommonDigest.h>   // ★Task487：守卫 dylib 代际归属 sha256（CC_SHA256 全量对账）
 
 // ★Task428（1.2）：PLProfiles 新增类方法的本地前置声明（PLProfiles.h 不在
 //   授权清单内；启动链消费有效隔离解析——单一事实源在 PLProfiles.m，
@@ -54,6 +56,121 @@ static NSString *ame468_pref_string(NSString *key) {
     if ([v isKindOfClass:[NSString class]]) return v;
     if ([v respondsToSelector:@selector(stringValue)]) return [v stringValue];
     return nil;
+}
+
+// Task485：MobileGL glslang 崩溃守卫（自动降级梯，marker 持久化）。
+// 病历：hs_err_pid15831（FO/Fabric modrinth_779D）与 hs_err_pid15874（fp/NeoForge
+// modrinth_06DC）逐字节同签名——libMobileGL.dylib GIT@8df5508
+// glslang::GlslangToSpv+0x1e640 空指针（si_addr=0，ldr x8,[x0] 且 x0=0），
+// 均死于 GL 上下文创建后首批着色器翻译、均为 MOBILEGL_ASYNC_SHADER_COMPILE=1
+// 的 asio 编译工作线程、DirectVulkan 档 GL4.0 路线、JVM 启动 ~5s；两实例
+// 100% 必现（fatal_trace 00:17:37 前科合计三连）。glslang 在 vendored 预编译
+// dylib 内不可修（Task469 换装 8df5508 二进制），启动器侧自动降级梯：
+//   stage1 证据初见 -> MOBILEGL_ASYNC_SHADER_COMPILE=0（编译线程池关，翻译
+//                     回主线程；线程本地 glslang 状态竞态即被结构性排除）；
+//   stage2 复发     -> MOBILEGL_BACKEND_TYPE 降档 DirectGLES（Espryt/MetalANGLE
+//                     GL->GLES 路线，结构性绕开 glslang->SPIRV->Vulkan 全链；
+//                     Task156 drawelements multidraw 守卫随档自动在场）；
+//   stage3 再复发   -> 劝换 Metal(Metallum)/升 dylib，守卫穷尽仅保形不再升级。
+// 证据 = POJAV_HOME/hs_err_pid*.log（JVM -XX:ErrorFile 落盘，Problematic frame
+// 首段即 glslang::GlslangToSpv）+ ame273_crash_report.txt，取 mtime 最新签名者；
+// marker = POJAV_HOME/.ame485_glslang_guard.plist（stage/file/decidedAt），
+// newer-than-decidedAt 的新签名文件即复发；删 marker 文件即手动复位。
+// 注：DirectVulkan 档 libMobileGL 不读 MG config.json（Task153 strings 实证），
+// GL33 降级面在该档无效——梯子只走 async -> tier 两级真旋钮。
+static NSString *ame485_guardMarkerPath(void) {
+    const char *ame485_home = getenv("POJAV_HOME");
+    if (!ame485_home || !*ame485_home) return nil;
+    return [@(ame485_home) stringByAppendingPathComponent:@".ame485_glslang_guard.plist"];
+}
+
+static BOOL ame485_fileHasGlslangSignature(NSString *path) {
+    NSFileHandle *ame485_fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!ame485_fh) return NO;
+    NSData *ame485_data = [ame485_fh readDataOfLength:64 * 1024];   // hs_err Problematic frame 恒在头部
+    [ame485_fh closeFile];
+    NSString *ame485_head = [[NSString alloc] initWithData:ame485_data encoding:NSUTF8StringEncoding];
+    return [ame485_head containsString:@"GlslangToSpv"];
+}
+
+// 纯求值不落盘：返回当前应处 stage（0=无证据无 marker；1/2=生效级；3=穷尽），
+// evidenceOut 回填最新签名证据文件名（hs_err_pidNNN.log / ame273_crash_report.txt）。
+// ★Task487 收 activeDylibSha 参数：marker 的 dylib 代归属（dylibSha 字段）≠ 当前
+// 装载代 → generation reset（删 marker 复位）。语义链：Task487 给 vendored
+// libMobileGL.dylib 与 1.0.1 插件包同落 convertSwizzle 空判四字节补丁（sha
+// fd907f65… → 28490080…），旧代 hs_err 证据对新代不再成立——而 hs_err 文本
+// 无 sha（补丁 size-preserving，GlslangToSpv 符号地址不变，代际不可从文本
+// 区分），归属只能由 marker 携带；不 reset 则旧 stage 残留永远压着修复代
+// DirectVulkan 档（stage>=2 强制 DirectGLES），用户装了修复版 MobileGlues
+// 却回不到全功能档 = 本轮要解的用户诉求。复位后旧证据一概不算（新代真崩
+// 新 hs_err 下轮初见起梯，梯子完整保留）；旧代 marker（Task485，无 dylibSha
+// 字段）在 vendored 换代后同样整体复位；用户删 marker 手动复位语义不变。
+static NSInteger ame485_glslangGuardStage(NSString **evidenceOut, NSString *activeDylibSha) {
+    if (evidenceOut) *evidenceOut = nil;
+    NSString *ame485_markerPath = ame485_guardMarkerPath();
+    if (!ame485_markerPath) return 0;
+    NSString *ame485_homeDir = [ame485_markerPath stringByDeletingLastPathComponent];
+    // 证据扫描：先比 mtime（便宜），仅新晋者读头 64KB 查签名（贵者最后）
+    NSString *ame485_newest = nil;
+    NSDate *ame485_newestDate = nil;
+    for (NSString *ame485_it in [fm contentsOfDirectoryAtPath:ame485_homeDir error:nil]) {
+        BOOL ame485_isHsErr = [ame485_it hasPrefix:@"hs_err_pid"] && [ame485_it hasSuffix:@".log"];
+        if (!ame485_isHsErr && ![ame485_it isEqualToString:@"ame273_crash_report.txt"]) continue;
+        NSString *ame485_full = [ame485_homeDir stringByAppendingPathComponent:ame485_it];
+        NSDictionary *ame485_attr = [fm attributesOfItemAtPath:ame485_full error:nil];
+        NSDate *ame485_mt = ame485_attr[NSFileModificationDate];
+        if (!ame485_mt) continue;
+        if (ame485_newestDate && [ame485_mt compare:ame485_newestDate] != NSOrderedDescending) continue;
+        if (!ame485_fileHasGlslangSignature(ame485_full)) continue;
+        ame485_newest = ame485_full;
+        ame485_newestDate = ame485_mt;
+    }
+    NSDictionary *ame485_marker = [NSDictionary dictionaryWithContentsOfFile:ame485_markerPath];
+    // ★Task487 generation reset：marker 代归属 ≠ 当前装载代 → 删 marker 复位。
+    // activeDylibSha 非 16 hex（helper 失败）不触发，保守保形。
+    if (ame485_marker && activeDylibSha.length == 16) {
+        NSString *ame485_markerSha = ame485_marker[@"dylibSha"];
+        if (!(ame485_markerSha && [ame485_markerSha isEqualToString:activeDylibSha])) {
+            [fm removeItemAtPath:ame485_markerPath error:nil];
+            NSLog(@"[JavaLauncher] Task487: glslang guard generation reset -- marker dylibSha=%@ vs active=%@, old evidence cleared (new dylib may lift the stage ladder; delete .ame485_glslang_guard.plist to reset manually)",
+                  ame485_markerSha ?: @"(pre-487 marker, no sha)", activeDylibSha);
+            ame485_marker = nil;
+            ame485_newest = nil;   // 旧代证据清零（文本无 sha、mtime 无法分代）
+        }
+    }
+    NSInteger ame485_base = ame485_marker ? [ame485_marker[@"stage"] integerValue] : 0;
+    NSDate *ame485_decidedAt = ame485_marker[@"decidedAt"];
+    if (!ame485_newest) {
+        if (evidenceOut && ame485_marker) *evidenceOut = ame485_marker[@"file"];
+        return ame485_base;   // 无新证据：缓解持久化（stage 维持不升级）
+    }
+    if (evidenceOut) *evidenceOut = [ame485_newest lastPathComponent];
+    if (!ame485_marker || ame485_base <= 0) return 1;   // 证据初见
+    if (![ame485_decidedAt isKindOfClass:[NSDate class]]) return ame485_base;   // marker 损坏：保守保形
+    BOOL ame485_recurred = ([ame485_newestDate compare:ame485_decidedAt] == NSOrderedDescending
+                            && ![ame485_marker[@"file"] isEqualToString:[ame485_newest lastPathComponent]]);
+    return ame485_recurred ? (NSInteger)MIN(ame485_base + 1, 3) : ame485_base;
+}
+
+// 求值后的落盘（幂等：stage+file+代归属均同则零写，mtime 不 churn）
+static void ame485_glslangGuardCommit(NSInteger stage, NSString *evidenceFile, NSString *activeDylibSha) {
+    if (stage <= 0 || evidenceFile.length == 0) return;
+    NSString *ame485_markerPath = ame485_guardMarkerPath();
+    if (!ame485_markerPath) return;
+    NSDictionary *ame485_old = [NSDictionary dictionaryWithContentsOfFile:ame485_markerPath];
+    NSString *ame485_oldSha = ame485_old[@"dylibSha"] ?: @"";
+    NSString *ame485_newSha = activeDylibSha ?: @"";
+    if (ame485_old && [ame485_old[@"stage"] integerValue] == stage
+        && [ame485_old[@"file"] isEqualToString:evidenceFile]
+        && [ame485_oldSha isEqualToString:ame485_newSha]) return;
+    NSDictionary *ame485_marker = @{@"stage": @(stage),
+                                    @"file": evidenceFile,
+                                    @"decidedAt": [NSDate date],
+                                    @"dylibSha": ame485_newSha};
+    if ([ame485_marker writeToFile:ame485_markerPath atomically:YES]) {
+        NSLog(@"[JavaLauncher] Task485: guard marker committed (stage=%ld file=%@ dylibSha=%@; delete .ame485_glslang_guard.plist to reset)",
+              (long)stage, evidenceFile, ame485_newSha.length ? ame485_newSha : @"?");
+    }
 }
 
 BOOL validateVirtualMemorySpace(size_t size) {
@@ -286,6 +403,41 @@ static double ame130_export_rcas_env(void) {
 + (BOOL)isRendererPluginId:(NSString *)key;
 + (nullable PLRendererPluginEntry *)entryForRendererKey:(NSString *)key;
 @end
+
+// ★Task487：守卫证据的 dylib 代际归属 helper——计算当前会话实际装载的
+// MobileGL dylib 的 sha256 前 16 hex：①渲染器插件已装（renderer key 命中
+// 插件条目）→ resolvedDylibPath（插件目录 libmobileglues.dylib，egl_bridge
+// Task475 源①优先装载同一文件）；②未装 → bundle Frameworks/
+// libMobileGL.dylib（vendored Task469 代，Task487 起带 convertSwizzle 空判
+// 四字节补丁）。读失败/软链缺失 → nil（守卫视为代归属未知，generation
+// reset 不触发，保守保形）。定义于影子协议之后：消费点 init_loadMobile
+// GluesConfig 先于原定义位置的 Task429 判例同款（声明面已前置，实现体
+// 位置保持就近）。
+static NSString *ame487_activeMobileGlDylibShaPrefix(NSString *renderer) {
+    NSString *ame487_path = nil;
+    id<Ame429RendererServiceShadow> ame487_svc =
+        (id<Ame429RendererServiceShadow>)NSClassFromString(@"PLRendererPluginService");
+    if ([ame487_svc respondsToSelector:@selector(entryForRendererKey:)]
+        && renderer.length > 0) {
+        PLRendererPluginEntry *ame487_entry = [ame487_svc entryForRendererKey:renderer];
+        ame487_path = ame487_entry.resolvedDylibPath;
+    }
+    if (ame487_path.length == 0) {
+        ame487_path = [[NSBundle mainBundle].bundlePath
+            stringByAppendingPathComponent:@"Frameworks/libMobileGL.dylib"];
+    }
+    if (![[NSFileManager defaultManager] fileExistsAtPath:ame487_path]) return nil;
+    NSData *ame487_data = [NSData dataWithContentsOfFile:ame487_path
+                                                 options:NSDataReadingMappedIfSafe
+                                                   error:nil];
+    if (ame487_data.length == 0) return nil;
+    unsigned char ame487_digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(ame487_data.bytes, (CC_LONG)ame487_data.length, ame487_digest);
+    NSMutableString *ame487_hex = [NSMutableString stringWithCapacity:16];
+    for (int ame487_i = 0; ame487_i < 8; ame487_i++)
+        [ame487_hex appendFormat:@"%02x", ame487_digest[ame487_i]];
+    return ame487_hex;
+}
 
 // ★Task434（二代 issue#3 跟进）：JIT26 调试映射运行时能力探针。
 //   依据 Task433 jre17 libjvm 反汇编取证（上方 Task433 闸注释同源）：
@@ -753,6 +905,529 @@ static BOOL ame429_jitExemptionSatisfied(BOOL ame429_quiet) {
         NSLog(@"[Ame429] JIT exemption satisfied (CS_DEBUGGED set) -- Library Validation relaxed, unsigned plugin dylibs loadable");
     }
     return ame429_ok;
+}
+
+// ═════════════════════════════════════════════════════════════════════
+// ★Task495-A（渲染器插件 dlopen 失败根治）：发射前自探 + 依赖预载 + 回退链
+//
+// 病历（mclo.gs/htus71C 已存 /tmp/htus71C.log，行 96-105 / 477-479 / 613 /
+// 811）：zink26 插件从 renderer-repo 安装成功（zip 3573037B, abi=arm64）、
+// 插件会话激活（driver=zink）、Task494 P1-4 绝对路径发布在场，但 JVM 侧
+// LWJGL MacOSXLibraryDL.loadLibrary 对
+// <数据容器>/Documents/Prisma2/plugins/renderer/zink26/libOSMesa26.dylib
+// 的 dlopen 返回 NULL 且 dlerror()==null（异常消息 "(error = null)"）→
+// GL.create 抛 UnsatisfiedLinkError → hooked_abort + VMError report_and_die。
+//
+// Mach-O 静态解析结论（task495a_selfcheck.py 同款解析器复算）：
+//   · 插件 libOSMesa26.dylib = arm64 MH_DYLIB，LC_ID_DYLIB=
+//     @rpath/libOSMesa26.dylib，LC_LOAD_DYLIB 仅系统库
+//     （/usr/lib/libSystem.B.dylib、/usr/lib/libz.1.dylib、
+//     /usr/lib/libc++.1.dylib），零 LC_RPATH，零外部 dylib 依赖
+//     ⇒ 失败不在依赖解析（dlopen 失败根因排除 @rpath/libMoltenVK 缺失说）。
+//   · LC_BUILD_VERSION platform=2(macOS) minos=14.0.0 sdk=18.5.0，无
+//     LC_CODE_SIGNATURE —— 与内置 libOSMesa.8.dylib（platform=2/macOS、
+//     同样无签名、随包 Frameworks，装机 latestlog 实证恒可加载）结构同源。
+//   · 两者唯一差异 = 装载路径（数据容器 Documents vs app bundle
+//     Frameworks）与 retag pass 是否经手。
+//
+// htus71C 全程零 Task107 重标签日志 ⇒ 插件文件从未被
+// PLPatchMachOPlatformForFile 处理过：内置 Frameworks 路径不走
+// shouldUseDyldBypass 分支（零日志自洽）、Java runtime 库 platform=iOS
+// 早退（零日志自洽），唯独插件这条"home 目录 + macOS platform + 无签名"
+// 组合若进了 retag pass 必落 "retagged unsigned lib, no signature to
+// rebuild" 告警行——缺席 = retag pass 对该路径未生效（realpath-HOME 错配
+// 或 fd 打开失败一类，hook 侧静默 return NO）。
+//
+// 修复三板斧（本文件 + main_hook.m 双落点）：
+//   ① retag pass 强制补跑 + 依赖预载（ame495_preflightPluginDylibs）：
+//      显式调用 PLPatchMachOPlatformForFile（hook 侧 realpath/HOME 错配时
+//      在此兜住），随后插件目录全部 .dylib + 主 dylib 依赖名命中的内置
+//      Frameworks dylib 逐个 dlopen——句柄常驻静态表（绝不 dlclose，避免
+//      卸载后重载竞态），LWJGL 后续 dlopen 按规范路径/inode 去重直返缓存
+//      句柄，GL.create 走通。
+//   ② 发射前自探（ame495_probeDlopenEndpoints）：双 endpoint（fishhook
+//      捕获的 orig_dlopen + dlsym(RTLD_NEXT,"dlopen") 真身）各试一次，
+//      失败逐条 NSLog dlerror/errno/文件大小/sha8/Mach-O 头摘要——dyld
+//      拒载必设错误串，error=null 形状的取证在此补齐；probe 先 RTLD_NOW
+//      （严格验证）失败再 RTLD_LAZY（LWJGL 同语义）终审，防 NOW 误杀
+//      惰性符号形态。
+//   ③ 回退链（插件块调用点）：自探失败 = 本会话回落内置 Mesa25 osm 档
+//      （RENDERER_NAME_VK_ZINK = libOSMesa.8.dylib，随包恒在）继续启动，
+//      绝不 abort；NMToast 一次性明示 + 日志留档；用户已选插件偏好不丢
+//      （仅本会话改道——Task493 P0-1 "osm 装载失败信号化+zink 回落" 判例
+//      的启动器侧前置版）。
+// ═════════════════════════════════════════════════════════════════════
+// main_hook.m fishhook 捕获的原生 dlopen（init_hookFunctions rebindings；
+// 非静态全局，extern 引用合法）
+extern void *(*orig_dlopen)(const char *path, int mode);
+
+/// ★Task495-A：预载句柄常驻表（绝不 dlclose——dlclose 卸载后 LWJGL 重载
+/// 会重新走完整校验链，恰好复刻病历；常驻 = 后续 dlopen 全部命中去重快路径）
+static void *ame495_preloadHandles[16];
+static int ame495_preloadCount = 0;
+
+/// ★Task495-A：Mach-O 头摘要取证（fat/thin → LC_BUILD_VERSION platform/
+/// minos/sdk + LC_ID_DYLIB install name + LC_LOAD_DYLIB 依赖名列表；非系统
+/// 依赖收集进 ame495_outDeps 供预载 pass 命中内置 Frameworks）。摘要同时
+/// 以 NSLog 落盘（返回值 = 单行摘要字符串，失败返回 nil）。
+static NSString *ame495_readMachOSummary(const char *ame495_path,
+                                         NSMutableArray<NSString *> *ame495_outDeps) {
+    FILE *ame495_f = fopen(ame495_path, "rb");
+    if (!ame495_f) return nil;
+    uint32_t ame495_hdr[8];
+    if (fread(ame495_hdr, sizeof(uint32_t), 8, ame495_f) != 8) { fclose(ame495_f); return nil; }
+    uint32_t ame495_magic = ame495_hdr[0];
+    uint32_t ame495_ncmds = 0, ame495_sizeofcmds = 0;
+    long ame495_lcOff = 32;   // MH_MAGIC_64 头定长 32
+    BOOL ame495_thin = NO;
+    if (ame495_magic == 0xfeedfacf) {
+        // thin arm64：ncmds=hdr[5], sizeofcmds=hdr[6]
+        ame495_ncmds = ame495_hdr[5];
+        ame495_sizeofcmds = ame495_hdr[6];
+        ame495_thin = YES;
+    } else if (ame495_magic == 0xbebafeca || ame495_magic == 0xcafebabe) {
+        // FAT（大端 fat_header）：nfat_arch = hdr[4]（BE）；取第一个 arm64 切片。
+        // 注：字节序用手写 bswap32（OSSwapBigToHostInt32 需 libkern 头链，
+        // 本文件未引入——__builtin_bswap32 同语义零依赖）。
+        uint32_t ame495_nfat = __builtin_bswap32(ame495_hdr[4]);
+        BOOL ame495_found = NO;
+        for (uint32_t ame495_i = 0; ame495_i < ame495_nfat && ame495_i < 8 && !ame495_found; ame495_i++) {
+            uint32_t ame495_farch[5];
+            if (fread(ame495_farch, sizeof(uint32_t), 5, ame495_f) != 5) break;
+            uint32_t ame495_cputype = __builtin_bswap32(ame495_farch[0]);
+            uint32_t ame495_offset  = __builtin_bswap32(ame495_farch[2]);
+            uint32_t ame495_size    = __builtin_bswap32(ame495_farch[3]);
+            if (ame495_cputype == 0x0100000c /* CPU_TYPE_ARM64 */) {
+                ame495_lcOff = (long)ame495_offset + 32;
+                // 读切片 mach_header_64 的 ncmds(+16)/sizeofcmds(+20)
+                uint32_t ame495_sh[2];
+                fseek(ame495_f, (long)ame495_offset + 16, SEEK_SET);
+                if (fread(ame495_sh, sizeof(uint32_t), 2, ame495_f) == 2) {
+                    ame495_ncmds = ame495_sh[0];
+                    ame495_sizeofcmds = ame495_sh[1];
+                    ame495_found = YES;
+                }
+                (void)ame495_size;
+            }
+        }
+        if (!ame495_found) { fclose(ame495_f); return @"fat(no arm64 slice)"; }
+    } else {
+        fclose(ame495_f);
+        return [NSString stringWithFormat:@"unknown magic 0x%08x", ame495_magic];
+    }
+    if (ame495_ncmds == 0 || ame495_ncmds > 4096 || ame495_sizeofcmds == 0 || ame495_sizeofcmds > (64u << 20)) {
+        fclose(ame495_f);
+        return @"malformed header";
+    }
+    uint8_t *ame495_lc = (uint8_t *)malloc(ame495_sizeofcmds);
+    if (!ame495_lc) { fclose(ame495_f); return nil; }
+    fseek(ame495_f, ame495_lcOff, SEEK_SET);
+    size_t ame495_got = fread(ame495_lc, 1, ame495_sizeofcmds, ame495_f);
+    fclose(ame495_f);
+    if (ame495_got != ame495_sizeofcmds) { free(ame495_lc); return @"truncated load commands"; }
+
+    uint32_t ame495_platform = 0, ame495_minos = 0, ame495_sdk = 0;
+    NSString *ame495_installName = nil;
+    size_t ame495_pos = 0;
+    for (uint32_t ame495_i = 0; ame495_i < ame495_ncmds && ame495_pos + 8 <= ame495_sizeofcmds; ame495_i++) {
+        uint32_t ame495_cmd, ame495_cmdsize;
+        memcpy(&ame495_cmd, ame495_lc + ame495_pos, 4);
+        memcpy(&ame495_cmdsize, ame495_lc + ame495_pos + 4, 4);
+        if (ame495_cmdsize < 8 || ame495_pos + ame495_cmdsize > ame495_sizeofcmds) break;
+        if (ame495_cmd == 0x32 /* LC_BUILD_VERSION */ && ame495_cmdsize >= 24) {
+            memcpy(&ame495_platform, ame495_lc + ame495_pos + 8, 4);
+            memcpy(&ame495_minos, ame495_lc + ame495_pos + 12, 4);
+            memcpy(&ame495_sdk, ame495_lc + ame495_pos + 16, 4);
+        } else if ((ame495_cmd == 0x0d /* LC_ID_DYLIB */ || ame495_cmd == 0x0c /* LC_LOAD_DYLIB */) &&
+                   ame495_cmdsize >= 24) {
+            uint32_t ame495_nameOff;
+            memcpy(&ame495_nameOff, ame495_lc + ame495_pos + 8, 4);
+            if (ame495_nameOff > 0 && ame495_nameOff < ame495_cmdsize) {
+                const char *ame495_nm = (const char *)(ame495_lc + ame495_pos + ame495_nameOff);
+                size_t ame495_nmMax = ame495_cmdsize - ame495_nameOff;
+                if (memchr(ame495_nm, '\0', ame495_nmMax)) {
+                    NSString *ame495_dep = [NSString stringWithUTF8String:ame495_nm];
+                    if (ame495_cmd == 0x0d) {
+                        ame495_installName = ame495_dep;
+                    } else if (ame495_outDeps &&
+                               ![ame495_dep hasPrefix:@"/usr/lib/"] &&
+                               ![ame495_dep hasPrefix:@"/System/Library/"]) {
+                        [ame495_outDeps addObject:ame495_dep];   // 非系统依赖（@rpath/… 或绝对路径）
+                    }
+                }
+            }
+        }
+        ame495_pos += ame495_cmdsize;
+    }
+    free(ame495_lc);
+    // ★Task495-r2：块指针显式类型（原 NSString * 直接收块字面量 = CI
+    //   Build for ios 真红 "initializing 'NSString *__strong' with an
+    //   expression of incompatible type 'NSString *(^)(uint32_t)'"）。
+    NSString *(^ame495_ver)(uint32_t) = ^NSString *(uint32_t ame495_v) {
+        return [NSString stringWithFormat:@"%u.%u.%u", (ame495_v >> 16) & 0xffff, (ame495_v >> 8) & 0xff, ame495_v & 0xff];
+    };
+    NSString *ame495_summary = [NSString stringWithFormat:@"%@ plat=%u(minos=%@ sdk=%@) id=%@ ncmds=%u",
+                                ame495_thin ? @"thin-arm64" : @"fat-arm64",
+                                ame495_platform, ame495_ver(ame495_minos), ame495_ver(ame495_sdk),
+                                ame495_installName ?: @"<none>", ame495_ncmds];
+    NSLog(@"[Task495-A] Mach-O summary %@: %@", ame495_path, ame495_summary);
+    return ame495_summary;
+}
+
+/// ★Task495-A：双 endpoint dlopen 探针——先 fishhook 捕获的原生 dlopen
+/// （orig_dlopen），失败再 dlsym(RTLD_NEXT,"dlopen") 真身（hooked_dlopen
+/// bypass 分支同款 endpoint）。每次失败 NSLog dlerror/errno（dlerror 消息
+/// 一次性，本层读走必须本层转记）。成功返回句柄（调用方负责常驻保留）。
+static void *ame495_probeDlopenEndpoints(const char *ame495_path, int ame495_mode,
+                                         NSString *ame495_tag) {
+    void *ame495_h = orig_dlopen(ame495_path, ame495_mode);
+    if (ame495_h) {
+        NSLog(@"[Task495-A] %@ dlopen OK via orig_dlopen (%s, mode=0x%x) handle=%p", ame495_tag, ame495_path, ame495_mode, ame495_h);
+        return ame495_h;
+    }
+    const char *ame495_err = dlerror();
+    NSLog(@"[Task495-A] %@ dlopen FAILED via orig_dlopen (%s, mode=0x%x): dlerror=%s errno=%d", ame495_tag, ame495_path, ame495_mode, ame495_err ?: "(null)", errno);
+    static void *(*ame495_sys)(const char *, int);
+    if (!ame495_sys) ame495_sys = (void *(*)(const char *, int))dlsym(RTLD_NEXT, "dlopen");
+    if (ame495_sys) {
+        ame495_h = ame495_sys(ame495_path, ame495_mode);
+        if (ame495_h) {
+            NSLog(@"[Task495-A] %@ dlopen OK via sys_dlopen(RTLD_NEXT) (%s) handle=%p", ame495_tag, ame495_path, ame495_h);
+            return ame495_h;
+        }
+        ame495_err = dlerror();
+        NSLog(@"[Task495-A] %@ dlopen FAILED via sys_dlopen(RTLD_NEXT) (%s): dlerror=%s errno=%d", ame495_tag, ame495_path, ame495_err ?: "(null)", errno);
+    }
+    return NULL;
+}
+
+/// ★Task495-A：预载单个 dylib（probe 成功即入常驻表）。返回 probe 结果。
+static BOOL ame495_preloadDylib(const char *ame495_path, NSString *ame495_tag) {
+    if (!ame495_path || ame495_path[0] == '\0') return NO;
+    void *ame495_h = ame495_probeDlopenEndpoints(ame495_path, RTLD_NOW | RTLD_GLOBAL, ame495_tag);
+    if (!ame495_h) {
+        // RTLD_NOW 严格档失败 → RTLD_LAZY 复验（LWJGL MacOSXLibraryDL 同语义；
+        // 防 NOW 对惰性解析符号的误杀——病历主探针必须与 LWJGL 同形）
+        NSLog(@"[Task495-A] %@ RTLD_NOW failed -- retrying RTLD_LAZY (LWJGL-equivalent semantics)", ame495_tag);
+        ame495_h = ame495_probeDlopenEndpoints(ame495_path, RTLD_LAZY | RTLD_GLOBAL, ame495_tag);
+    }
+    if (ame495_h && ame495_preloadCount < (int)(sizeof(ame495_preloadHandles) / sizeof(ame495_preloadHandles[0]))) {
+        ame495_preloadHandles[ame495_preloadCount++] = ame495_h;
+    }
+    return ame495_h != NULL;
+}
+
+// ★Task510 preflight 挂死分型（0=无 1=step②解析 2=dlopen 家族）——verdict
+//   分型落账与下一份冻结日志定界共用：解析挂死即时持久判决（次起零探针），
+//   dlopen 家族超时由外层落账（Task508 inflight-stale 语义保形）。
+static NSInteger ame510_pfHangKind = 0;
+
+/// ★Task510 step② 有界解析（8s 内嵌看门狗）：ame495_readMachOSummary 循环体
+///   本身有界（ncmds≤4096 / sizeofcmds≤64MB / pos+=cmdsize≥8）静态无死路，
+///   但装机 da5b23a 判例（Dec 12 19:23 latestlog.old）：step② begin 后零回
+///   执直落 35s 外层看门狗——冻结点无法分型。有界包装 = 解析挂死与 dlopen
+///   挂死当场分型：解析挂死即跳 ③④ 直接回落（孤儿线程不再陪跑 27s）。
+///   done 三态防 fopen 失败 nil 被误判为挂死。超时留孤儿在解析体里（dyld
+///   锁无关，Task508 探测判例自洽），回落链照常发射。
+static NSString *ame510_readMachOSummaryBounded(const char *ame510_path,
+                                                NSMutableArray<NSString *> *ame510_outDeps,
+                                                BOOL *ame510_outHung) {
+    if (ame510_outHung) *ame510_outHung = NO;
+    dispatch_semaphore_t ame510_sem = dispatch_semaphore_create(0);
+    __block NSString *ame510_res = nil;
+    __block BOOL ame510_done = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ame510_res = ame495_readMachOSummary(ame510_path, ame510_outDeps);
+        ame510_done = YES;
+        dispatch_semaphore_signal(ame510_sem);
+    });
+    if (dispatch_semaphore_wait(ame510_sem,
+                                dispatch_time(DISPATCH_TIME_NOW, (int64_t)8 * NSEC_PER_SEC)) != 0
+        && !ame510_done) {
+        if (ame510_outHung) *ame510_outHung = YES;
+        ame510_pfHangKind = 1;
+        return nil;
+    }
+    return ame510_res;
+}
+
+/// ★Task510 主探针 LAZY 先行：LWJGL MacOSXLibraryDL 实装语义 = RTLD_LAZY；
+/// 旧 NOW|GLOBAL 先行档把全量符号绑定风暴前移到探针（Mesa 26 大库挂死家族
+/// 嫌疑档）。LAZY = 与游戏实读同形，NOW 退居复验（LAZY 失败才升档）。
+static BOOL ame510_preloadDylibLazyFirst(const char *ame510_path, NSString *ame510_tag) {
+    if (!ame510_path || ame510_path[0] == '\0') return NO;
+    void *ame510_h = ame495_probeDlopenEndpoints(ame510_path, RTLD_LAZY | RTLD_GLOBAL, ame510_tag);
+    if (!ame510_h) {
+        NSLog(@"[Task510] %@ RTLD_LAZY failed -- retrying RTLD_NOW (strict bind verification)", ame510_tag);
+        ame510_h = ame495_probeDlopenEndpoints(ame510_path, RTLD_NOW | RTLD_GLOBAL, ame510_tag);
+    }
+    if (ame510_h && ame495_preloadCount < (int)(sizeof(ame495_preloadHandles) / sizeof(ame495_preloadHandles[0]))) {
+        ame495_preloadHandles[ame495_preloadCount++] = ame510_h;
+    }
+    return ame510_h != NULL;
+}
+
+/// ★Task495-A：插件会话发射前自探 + 依赖预载 pass。
+///   ① PLPatchMachOPlatformForFile 强制补跑（hook 侧 realpath/HOME 错配时
+///      在此兜住 retag+ad-hoc 重签；平台已匹配时内部早退，幂等）。
+///   ② 主 dylib Mach-O 解析：非系统依赖名命中序——插件目录同名 → 内置
+///      Frameworks 同名（名命中即预载，依赖先行）。
+///   ③ 插件目录全部 .dylib 逐个预载（覆盖运行时 dlopen 形态的伴生库）。
+///   ④ 主 dylib 终探（先 NOW 后 LAZY 双档，见 ame495_preloadDylib）。
+/// 返回 YES = 主 dylib 已装载（句柄常驻，LWJGL dlopen 将去重命中）；
+/// 返回 NO = 全 endpoint 失败（ame495_outError 携带主探针失败摘要，调用方
+/// 走内置 osm 回退链）。
+static BOOL ame495_preflightPluginDylibs(NSString *ame495_dir, NSString *ame495_mainDylib,
+                                         NSString **ame495_outError) {
+    const char *ame495_main = ame495_mainDylib.UTF8String;
+    if (!ame495_main || ame495_main[0] == '\0') {
+        if (ame495_outError) *ame495_outError = @"main dylib path empty";
+        return NO;
+    }
+    // ① retag pass 强制补跑（幂等；结果仅日志取证——YES=patched/NO=早退或失败）
+    BOOL ame495_retagged = PLPatchMachOPlatformForFile(ame495_main);
+    NSLog(@"[Task495-A] retag pass on %@ -> %d (NO = platform already matched / fd or realpath failed; see Task107 lines above)", ame495_mainDylib, ame495_retagged);
+
+    // ② 主 dylib 依赖解析 + ③ 目录伴生库枚举
+    NSMutableArray<NSString *> *ame495_deps = [NSMutableArray array];
+    // ★Task507 分步取证锚（冻结病历 latestlog.old.txt 02:05 判例：retag 后零
+    //   dep/sibling/dlerror 日志，冻结点无法定界）——后续冻结报告可精确到步。
+    NSLog(@"[Task507] preflight step② Mach-O parse begin (%@)", ame495_mainDylib.lastPathComponent);
+    CFAbsoluteTime ame508_t0 = CFAbsoluteTimeGetCurrent();
+    // ★Task510：解析有界化（8s）+ 挂死分型——超时即跳 ③④ 直接回落
+    BOOL ame510_parseHung = NO;
+    NSString *ame508_summary = ame510_readMachOSummaryBounded(ame495_main, ame495_deps, &ame510_parseHung);
+    if (ame510_parseHung) {
+        NSLog(@"[Task510] preflight step② PARSE HANG (>8s bounded, orphan left in parse body) -- skip step③④, divert to builtin fallback now");
+        if (ame495_outError) *ame495_outError = @"step② Mach-O parse hang (>8s bounded)";
+        return NO;
+    }
+    NSLog(@"[Task508] preflight step② done: summary=%@ deps=%lu (%.0fms)",
+          ame508_summary ?: @"<nil>", (unsigned long)ame495_deps.count,
+          (CFAbsoluteTimeGetCurrent() - ame508_t0) * 1000.0);
+    NSString *ame495_fwDir = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks"];
+    // 依赖先行：插件目录同名优先，未命中落内置 Frameworks 同名
+    for (NSString *ame495_dep in ame495_deps) {
+        NSString *ame495_base = ame495_dep.lastPathComponent;
+        NSString *ame495_cand1 = [ame495_dir stringByAppendingPathComponent:ame495_base];
+        NSString *ame495_cand2 = [ame495_fwDir stringByAppendingPathComponent:ame495_base];
+        NSString *ame495_pick = nil;
+        if ([fm fileExistsAtPath:ame495_cand1]) ame495_pick = ame495_cand1;
+        else if ([fm fileExistsAtPath:ame495_cand2]) ame495_pick = ame495_cand2;
+        if (ame495_pick) {
+            NSLog(@"[Task495-A] dep preload hit: %@ (from LC_LOAD_DYLIB %@)", ame495_pick, ame495_dep);
+            (void)ame495_preloadDylib(ame495_pick.UTF8String, @"dep");
+        } else {
+            NSLog(@"[Task495-A] dep %@ not resolvable (plugin dir + builtin Frameworks both miss) -- main probe will carry the authoritative dyld verdict", ame495_dep);
+        }
+    }
+    // 目录伴生库（运行时 dlopen 形态，如随包 MoltenVK；主 dylib 自身排除）
+    NSArray<NSString *> *ame495_children = [fm contentsOfDirectoryAtPath:ame495_dir error:nil];
+    int ame508_preloadBefore = ame495_preloadCount;
+    NSLog(@"[Task508] preflight step③ sibling enumeration: %lu candidates",
+          (unsigned long)ame495_children.count);
+    for (NSString *ame495_child in [ame495_children sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![ame495_child hasSuffix:@".dylib"]) continue;
+        if ([ame495_child isEqualToString:ame495_mainDylib.lastPathComponent]) continue;
+        NSString *ame495_full = [ame495_dir stringByAppendingPathComponent:ame495_child];
+        NSLog(@"[Task495-A] sibling dylib preload: %@", ame495_full);
+        (void)ame495_preloadDylib(ame495_full.UTF8String, @"sibling");
+    }
+    NSLog(@"[Task508] preflight step③ done: preloaded=%d (%.0fms)",
+          ame495_preloadCount - ame508_preloadBefore,
+          (CFAbsoluteTimeGetCurrent() - ame508_t0) * 1000.0);
+    // ④ 主 dylib 终探（ame495_preloadDylib 内含 NOW→LAZY 双档 + 双 endpoint）
+    struct stat ame495_st;
+    NSString *ame495_sizeInfo = (stat(ame495_main, &ame495_st) == 0)
+        ? [NSString stringWithFormat:@"size=%lld", (long long)ame495_st.st_size] : @"size=?";
+    // ★Task507 分步取证锚④：主探针 dlopen（★Task510 改 LAZY 先行，LWJGL 同形）
+    NSLog(@"[Task507] preflight step④ main dlopen probe begin (%@, LAZY|GLOBAL→NOW|GLOBAL)", ame495_sizeInfo);
+    if (ame510_preloadDylibLazyFirst(ame495_main, @"main")) {
+        NSLog(@"[Task495-A] plugin main dylib PRELOADED and handle kept (%@) -- LWJGL dlopen will dedupe by inode; GL.create clear", ame495_sizeInfo);
+        NSLog(@"[Task508] preflight step④ done (%.0fms since step② begin): main handle kept", (CFAbsoluteTimeGetCurrent() - ame508_t0) * 1000.0);
+        return YES;
+    }
+    if (ame495_outError) {
+        *ame495_outError = [NSString stringWithFormat:@"dlopen failed on all endpoints (%@, see [Task495-A] dlerror/errno lines above)", ame495_sizeInfo];
+    }
+    return NO;
+}
+
+/// ★Task507 preflight 看门狗（mclo.gs latestlog.old.txt 02:05 zink26 冻结判例）：
+///   dlopen(libOSMesa26.dylib, RTLD_NOW|RTLD_GLOBAL) 在 Mesa 静态初始化里永久
+///   挂死（retag 已打、dep/sibling/dlerror 零日志、preflight OK/FAILED 行永不
+///   出现、启动线程卡死在 RENDERER 导出之前，UI 仍响应 >62s）。旧设计只防
+///   「失败」不防「挂死」。修法：preflight 整体下沉侧队列，启动线程带
+///   35s 壁钟上限等待；超时 = 视同失败 → 走既有 Task495-A 回落链（内置
+///   Mesa25 osm 档 + toast + 用户偏好不丢）。孤儿侧线程若事后完成 dlopen，
+///   句柄照常常驻（ame495_preloadHandles 仅本链写入，无跨线程读者，安全）；
+///   若事后果真 dyld 锁挂死，回落会话将在 JVM 侧 GL.create 处给出清晰日志
+///   终点（好于启动链无声冻结）。
+/// ★Task508 verdict 缓存 + dyld 毒锁探测辅助（preflight 挂死档案化）：
+///   key = "ame508.pf.{verdict,inflight}.<lastPathComponent>-<size>.<代际>"
+///   （size 入键而非 mtime——retag pass 会原地补平台位改 mtime，mtime 入键则判决永失配；
+///   重装/换文件 size 变化自动出新探 + 衰减双保险；
+///   ★Task512 代际后缀 = 探针策略换代旧判决永失配，见 ame512_pfGen）。
+///   verdict 值 = "ok" | "hang:<unixts>" | "parsehang:<unixts>"（Task511 分型）；
+///   inflight 值 = "<unixts>"（进程死于探针途中时残留 >120s 即视同 hang——
+///   探针永不完成 = 孤儿线程永持 dyld 锁家族）。
+
+/// ★Task512 探针代际绑定（pf1=NOW-first Task507~509 判决面 / pf2=LAZY-first
+///   Task510 / pf3=LAZY-first+衰减重定 Task512）。判例（Dec 13 装机
+///   f205407 latestlog line245）：NOW 时代写下的 libOSMesa26.dylib hang 判决
+///   在 LAZY 时代继续生效 = 用户两轮复诉「zink26 加载失败」而探针从未重跑
+///   （同代 mobileglues 探针 mode=0x9 LAZY|GLOBAL 一次成功 = 新策略无恙
+///   实锤）。key 携代际后缀 = 代际更替旧判决永失配，装机存量 hang 不再连坐。
+static NSString *const ame512_pfGen = @"pf3";
+
+static NSString *ame508_pfVerdictKey(NSString *ame508_path) {
+    struct stat ame508_st;
+    NSString *ame508_id = ame508_path.lastPathComponent;
+    if (ame508_path.fileSystemRepresentation &&
+        stat(ame508_path.fileSystemRepresentation, &ame508_st) == 0) {
+        ame508_id = [NSString stringWithFormat:@"%@-%lld",
+                     ame508_id, (long long)ame508_st.st_size];
+    }
+    return ame508_id;
+}
+
+static NSString *ame508_pfPrefGet(NSString *ame508_key) {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:ame508_key];
+}
+
+static void ame508_pfPrefSet(NSString *ame508_key, NSString *ame508_val) {
+    NSUserDefaults *ame508_d = [NSUserDefaults standardUserDefaults];
+    if (ame508_val) [ame508_d setObject:ame508_val forKey:ame508_key];
+    else [ame508_d removeObjectForKey:ame508_key];
+}
+
+/// ★Task508 dyld 毒锁探测：孤儿 probe 线程若卡死在 dlopen 的 Mesa 静态初始
+///   化器内 = dyld runtime lock 被无限期持有 —— 本进程后续一切 dlopen（内置
+///   osm 回落、LWJGL 链、JVM 自身库链）必连环冻死。5s 探 libz.1 缓存命中路
+///   （已载图快速返回仍需短暂过锁 = 有效探针）；超时 = 毒锁实锤。
+static BOOL ame508_dyldLockAlive(void) {
+    dispatch_semaphore_t ame508_sem = dispatch_semaphore_create(0);
+    __block BOOL ame508_ok = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        void *ame508_h = dlopen("/usr/lib/libz.1.dylib", RTLD_LAZY | RTLD_LOCAL);
+        ame508_ok = (ame508_h != NULL);
+        if (ame508_h) dlclose(ame508_h);
+        dispatch_semaphore_signal(ame508_sem);
+    });
+    BOOL ame508_got = dispatch_semaphore_wait(ame508_sem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)5 * NSEC_PER_SEC)) == 0;
+    return ame508_got && ame508_ok;
+}
+
+static BOOL ame495_preflightWithWatchdog(NSString *ame507_dir, NSString *ame507_mainDylib,
+                                         NSString **ame507_outError) {
+    // ★Task508 档案化判决缓存（判例：Dec 12 latestlog e285e63 —— Task507
+    //   看门狗已把探针下沉侧队列，但超时后回落链仍撞孤儿线程持有的 dyld
+    //   全局锁：「35s 后永远未响应」家族。修法三层：①verdict 缓存——
+    //   hang/inflight-stale 即零 dlopen 跳探（本会话回落发射在干净 dyld 上，
+    //   次起零延迟）；②超时后 dyld 毒锁探测——毒锁 = 判决落账 + 干净
+    //   exit(0)（绝不带毒会话发射，下次启动判决缓存直落回落）；③探针完成
+    //   侧同步落判决（成功=ok，fast-fail 清账可重试——dyld 拒载非挂死）。
+    NSString *ame508_id = ame508_pfVerdictKey(ame507_mainDylib);
+    // ★Task512 key 携探针代际后缀（pf3）——pf1/pf2 时代判决失配自然过期
+    NSString *ame508_vkey = [NSString stringWithFormat:@"ame508.pf.verdict.%@.%@", ame508_id, ame512_pfGen];
+    NSString *ame508_ikey = [NSString stringWithFormat:@"ame508.pf.inflight.%@.%@", ame508_id, ame512_pfGen];
+    time_t ame508_now = time(NULL);
+    NSString *ame508_verdict = ame508_pfPrefGet(ame508_vkey);
+    if (ame508_verdict && ![ame508_verdict hasPrefix:@"ok"]) {
+        // ★Task511 分型衰减 + ★Task512 hang 衰减重定：parsehang（step② 文件
+        //   IO 挂死，无 dyld 锁面）10 分钟重试；dlopen 家族 hang 7 天 → 30 分钟
+        //   ——pf2/pf3（LAZY-first）代际零实锤 hang（两轮复诉均为缓存拦截未触
+        //   探针；同代 mobileglues LAZY 探针一次成功），真 hang 也有 30 分钟
+        //   自愈面（最坏代价 = 半小时一次 35s 看门狗 + 毒锁守卫，绝不再
+        //   「加载失败」一周连坐）。inflight-stale 仍按 hang 落账。
+        long long ame508_ts = 0;
+        BOOL ame511_parseKind = [ame508_verdict hasPrefix:@"parsehang:"];
+        sscanf(ame508_verdict.UTF8String,
+               ame511_parseKind ? "parsehang:%lld" : "hang:%lld", &ame508_ts);
+        long long ame511_decay = ame511_parseKind ? 600 : 1800;
+        if (ame508_now - (time_t)ame508_ts > ame511_decay) {
+            NSLog(@"[Task511] preflight %s verdict decayed (%llds > %llds cap) -- probe will be retried this session",
+                  ame511_parseKind ? "parse-hang" : "hang",
+                  (long long)(ame508_now - (time_t)ame508_ts), ame511_decay);
+            ame508_pfPrefSet(ame508_vkey, nil);
+            ame508_verdict = nil;
+        }
+    }
+    NSString *ame508_inflight = ame508_pfPrefGet(ame508_ikey);
+    if (ame508_inflight) {
+        long long ame508_its = 0;
+        sscanf(ame508_inflight.UTF8String, "%lld", &ame508_its);
+        if (ame508_now - (time_t)ame508_its > 120) {
+            NSLog(@"[Task508] stale inflight marker (%llds old, prior session died mid-probe) -- recording hang verdict",
+                  (long long)(ame508_now - (time_t)ame508_its));
+            ame508_pfPrefSet(ame508_vkey, [NSString stringWithFormat:@"hang:%lld", (long long)ame508_now]);
+            ame508_verdict = [NSString stringWithFormat:@"hang:%lld", (long long)ame508_now];
+        }
+    }
+    if (ame508_verdict && ![ame508_verdict hasPrefix:@"ok"]) {
+        NSLog(@"[Task511] preflight verdict cache HIT (%s) for %@ -- probe SKIPPED entirely (zero dlopen, clean dyld lock) -- builtin Mesa25 osm fallback engages this session (plugin preference kept)",
+              [ame508_verdict hasPrefix:@"parsehang:"] ? "parsehang" : "hang",
+              ame507_mainDylib.lastPathComponent);
+        if (ame507_outError) *ame507_outError = @"prior hang verdict (Task508 cache) -- probe skipped";
+        return NO;
+    }
+    ame508_pfPrefSet(ame508_ikey, [NSString stringWithFormat:@"%lld", (long long)ame508_now]);
+    __block BOOL ame507_ok = NO;
+    __block NSString *ame507_err = nil;
+    dispatch_semaphore_t ame507_sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @try {
+            ame507_ok = ame495_preflightPluginDylibs(ame507_dir, ame507_mainDylib, &ame507_err);
+        } @catch (NSException *ame507_e) {
+            ame507_ok = NO;
+            ame507_err = [NSString stringWithFormat:@"preflight exception: %@", ame507_e.name];
+        }
+        // ★Task508 探针完成侧判决落账（超时后迟到的完成同点生效：inflight
+        //   清账 + verdict 补记——孤儿若事后真完成，下一次启动不再误判 hang）
+        //   ★Task510 分型落账：解析挂死（ame510_pfHangKind==1）持久判决，
+        //   次起零探针直落回落；其余失败保形 fast-fail 清账可重试。
+        ame508_pfPrefSet(ame508_ikey, nil);
+        if (ame507_ok) {
+            ame508_pfPrefSet(ame508_vkey, @"ok");
+        } else if (ame510_pfHangKind == 1) {
+            // ★Task511：解析挂死改记 parsehang（10 分钟衰减重试）
+            //   —— 解析是纯文件 IO（有界循环体），无 dyld 锁面；环境性停顿
+            //   （容器逐出/IO 拥塞）不该把插件禁用一周。同会话照常回落，
+            //   下次启动重探；dlopen 家族 hang ★Task512 衰减重定 30 分钟
+            //   （pf3 代际零实锤，见 ame512_pfGen 注）。
+            NSLog(@"[Task511] parse-hang verdict recorded (parsehang, 10-min decay retry) for %@", ame507_mainDylib.lastPathComponent);
+            ame508_pfPrefSet(ame508_vkey, [NSString stringWithFormat:@"parsehang:%lld", (long long)time(NULL)]);
+            [[NSUserDefaults standardUserDefaults] synchronize];
+        } else {
+            ame508_pfPrefSet(ame508_vkey, nil);
+        }
+        dispatch_semaphore_signal(ame507_sem);
+    });
+    dispatch_time_t ame507_deadline = dispatch_walltime(DISPATCH_TIME_NOW,
+                                                       (int64_t)35 * NSEC_PER_SEC);
+    if (dispatch_semaphore_wait(ame507_sem, ame507_deadline) != 0) {
+        // ★Task510 分型：能走到外层超时 = 挂死点不在 step② 解析（有界化已把
+        //   解析挂死拦截在 8s）= dlopen 家族（dep/sibling/main probe），落 kind=2。
+        if (ame510_pfHangKind == 0) ame510_pfHangKind = 2;
+        NSLog(@"[Task507] plugin preflight WATCHDOG timeout (35s) -- preflight of %@ stuck (kind=step%d; see step② done/③/④ anchors above for the split); "
+              @"diverting to builtin Mesa25 osm via Task495-A fallback chain (orphan probe thread left behind)",
+              ame507_mainDylib, (int)ame510_pfHangKind);
+        // ★Task508 毒锁分诊：毒锁 = 判决落账 + 干净退出（下一启判决缓存零
+        //   延迟回落）；非毒（孤儿卡在非 dyld 资源上）= 本会话照常回落发射。
+        if (!ame508_dyldLockAlive()) {
+            NSLog(@"[Task508] dyld lock POISONED by orphan probe thread -- hang verdict persisted, exiting cleanly this session (never launch a poisoned session; next launch falls back instantly via verdict cache)");
+            ame508_pfPrefSet(ame508_vkey, [NSString stringWithFormat:@"hang:%lld", (long long)time(NULL)]);
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            sleep(1);
+            exit(0);
+        }
+        NSLog(@"[Task508] dyld lock alive (orphan stuck on non-dyld resource) -- builtin fallback may proceed on this session");
+        if (ame507_outError) *ame507_outError = @"preflight watchdog timeout (dlopen stuck >35s)";
+        return NO;
+    }
+    if (ame507_outError) *ame507_outError = ame507_err;
+    return ame507_ok;
 }
 
 void init_loadCustomJvmFlags(int* argc, const char** argv) {
@@ -1315,9 +1990,26 @@ static void ame482_writeFmlEarlyDisplayConfig(NSString *gameDir) {
             regularExpressionWithPattern:@"^\\s*earlyWindowControl\\s*=\\s*(true|false)"
                                  options:NSRegularExpressionAnchorsMatchLines
                                    error:&ame482_rxErr];
+        // ★Task494 P2-7：TOML 合法引号形态 earlyWindowControl = "false" 旧裸值
+        //   正则（earlyWindowControl\\s*=\\s*(true|false)）不认 —— " 挡在
+        //   (true|false) 前 = 不命中 → 落入追加分支写出第二键（TOML 重复键
+        //   = FML 解析未定义面）。补引号形态专用正则，与裸值正则对同一行
+        //   互斥命中（裸值行 " 挡住引号正则，引号行裸值正则同样 miss），
+        //   裸值未命中再探引号；两正则命中组同为 (true|false)，取值/幂等/
+        //   翻写逻辑完全同构（翻写仅替换命中组 true→false，两侧引号原样
+        //   保留 = 仍单键合法 TOML）。裸值正则原样保形（task482 selfcheck
+        //   A4 断言锚为连续子串，不可内联改形）。
+        NSRegularExpression *ame494_rxQuoted = [NSRegularExpression
+            regularExpressionWithPattern:@"^\\s*earlyWindowControl\\s*=\\s*\"(true|false)\""
+                                 options:NSRegularExpressionAnchorsMatchLines
+                                   error:&ame482_rxErr];
         NSTextCheckingResult *ame482_hit = (ame482_rx && ame482_old.length > 0)
             ? [ame482_rx firstMatchInString:ame482_old options:0
                                       range:NSMakeRange(0, ame482_old.length)] : nil;
+        if (!ame482_hit && ame494_rxQuoted && ame482_old.length > 0) {
+            ame482_hit = [ame494_rxQuoted firstMatchInString:ame482_old options:0
+                                                     range:NSMakeRange(0, ame482_old.length)];
+        }
         if (ame482_hit && [ame482_hit numberOfRanges] > 1) {
             NSString *ame482_val = [ame482_old substringWithRange:[ame482_hit rangeAtIndex:1]];
             if ([ame482_val isEqualToString:@"false"]) return; // 幂等：已禁用
@@ -1364,6 +2056,16 @@ static NSString *ame287_configureForgeUriSafeRoot(NSString *versionId, NSString 
     const char *ame287_envC = getenv("POJAV_GAME_DIR");
     if (ame287_envC && strstr(ame287_envC, "ame287_forge") != NULL) {
         NSString *ame287_aliasPath = @(ame287_envC);
+        // ★Task493（重制版报告 P2-8）：历史语义是「摘符号链接」——旧实现
+        // strstr 命中即 removeItemAtPath，ame353 对齐若送来含 ame287_forge
+        // 子串的真实目录路径将递归删除用户数据。显式 NSFileTypeSymbolicLink
+        // 判定后才摘，真实目录绝不 remove。
+        NSDictionary *ame493_attrs = [NSFileManager.defaultManager
+            attributesOfItemAtPath:ame287_aliasPath error:nil];
+        if (!ame493_attrs || [ame493_attrs fileType] != NSFileTypeSymbolicLink) {
+            NSLog(@"[JavaLauncher] Task493/P2-8: path contains 'ame287_forge' but is NOT a symlink (%@) -- left untouched (real dir never removed)", ame287_aliasPath);
+            return gameDir;
+        }
         NSString *ame287_prev = [NSFileManager.defaultManager
             destinationOfSymbolicLinkAtPath:ame287_aliasPath error:nil];
         [NSFileManager.defaultManager removeItemAtPath:ame287_aliasPath error:nil];
@@ -3304,6 +4006,37 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         return 1;
     }
 
+    // ★Task494 P2-4：陈旧 env 清扫（单 JVM 防御之后、环境初始化之前）。
+    //   launchJVM 在同进程内理论只跑一轮（上方 gJvmUsedInProcess 防御），
+    //   但“上一轮已发布、本轮中途折返未重新发布”的 env 会残留到下次
+    //   进入（模组安装 processors 链/防御分支早退后再启动的路径）。对
+    //   “本轮尚未确认”的重试残留执行 unsetenv —— 清单 = 启动链稍后必然
+    //   重新发布的键（发布点：AME_VERSION_ROOT → Task481 locate 块；
+    //   AME67_INSTANCE_GAME_DIR → Task179 键位净化前置 setenv；AME429 三键
+    //   → §11.4 插件拼装块，插件未启用轮亦有 unset 兕底）。AME429_ 前缀
+    //   setenv 全名单已 grep 核对：JavaLauncher.m 3814-3820 仅三键，
+    //   egl_bridge/input_bridge 只读不写，无误清其它 Task 运行时信号键。
+    //   不清 AME_LAUNCH_VID：★Task494 P2-3 已改为本函数入口早期发布
+    //   （init_loadMobileGluesConfig 调用点之前），入口即为本轮值。
+    //   每键仅在原本存在时留一行清扫日志（设备日志取证锚）。
+    {
+        const char *ame494_stale[] = {
+            "AME_VERSION_ROOT",
+            "AME67_INSTANCE_GAME_DIR",
+            "AME429_RENDERER_PLUGIN",
+            "AME429_RENDERER_PLUGIN_DIR",
+            "AME429_RENDERER_DRIVER_CONFIG",
+        };
+        for (size_t ame494_i = 0;
+             ame494_i < sizeof(ame494_stale) / sizeof(ame494_stale[0]);
+             ++ame494_i) {
+            if (getenv(ame494_stale[ame494_i]) != NULL) {
+                unsetenv(ame494_stale[ame494_i]);
+                NSLog(@"[Task494] P2-4: stale env cleared %s", ame494_stale[ame494_i]);
+            }
+        }
+    }
+
     init_loadDefaultEnv();
     init_loadCustomEnv();
 
@@ -3392,6 +4125,23 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     // The TXM hardware breakpoint mechanism (brk #0x69) does not conflict with dlopen hooks.
     init_bypassDyldLibValidation();
 
+    // ★Task494 P2-3：AME_LAUNCH_VID 发布前移。原 Task486 发布点在本函数深处
+    //   （下方 if(NSDictionary) 块内，晚于 init_loadMobileGluesConfig 的 MG
+    //   config 写盘）——写盘链内 ame_effective_renderer() 经 AME_LAUNCH_VID
+    //   补读实例键 renderer（LauncherPreferences ame486 补读块），实例键
+    //   驱动的 MG 插件会话（driverType=mobileglues）拿不到本轮 vid →
+    //   driverConfig 覆盖层缺位。launchTarget 形参入口即已可用，此处按
+    //   Task486 同条件首发；原发布点原位保留 = 幂等重发布（两处注释互指）。
+    {
+        NSString *ame494_vid = ([launchTarget isKindOfClass:NSDictionary.class] &&
+                                [launchTarget[@"id"] isKindOfClass:NSString.class])
+            ? launchTarget[@"id"] : nil;
+        if (ame494_vid.length > 0) {
+            setenv("AME_LAUNCH_VID", ame494_vid.UTF8String, 1);
+            NSLog(@"[Task494] P2-3: AME_LAUNCH_VID published early (vid=%@) before MG config write", ame494_vid);
+        }
+    }
+
     // 加载 MobileGlues 配置（仅当用户手动选择 MobileGlues 渲染器时生效）
     init_loadMobileGluesConfig();
 
@@ -3475,6 +4225,12 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     BOOL launchJar = NO;
     NSString *gameDir;
     NSString *defaultJRETag;
+    // ★Task494-r1（CI 修复，run 47830418108 JavaLauncher.m:5125 undeclared
+    //   identifier 实锚）：AME429 渲染器插件随行量声明提升至 launchJVM 函数体
+    //   层级——插件块位于 if(NSDictionary) 作用域（下方），libname 推导点位于
+    //   if(glLibName) 作用域（更下方），两块为兄弟作用域而非同块，原
+    //   if(NSDictionary) 内声明对消费点不可见。赋值/置空三处随行语义不变。
+    NSString *ame494_pluginDylibAbs = nil;
     if ([launchTarget isKindOfClass:NSDictionary.class]) {
         // Task 158（Fix B）：启动前游戏库完整性自愈闸门——★Task471 调用点后移：
         //   gameDir 解析（ame275/ame225/ame428 CwdAlign/ame287 forge 收口）完成
@@ -3512,6 +4268,43 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
 
         // Setup AMETHYST_RENDERER
         NSString *profileRenderer = [PLProfiles resolveKeyForCurrentProfile:@"renderer"];
+        // ★Task486（zink 键归一 · 上半）：向单一事实源发布本次启动版本上下文。
+        //   版本页 ameV13_writeProfileKey 写 profiles[<vid>]["renderer"]
+        //   （ameV13_profileName = 注册表字典键），而本链/解析器历史只读
+        //   selectedProfile 条目——两键错位 → 版本页选择对解析链不可见 →
+        //   auto → legacy 档位键 → libMobileGL.dylib（Task485 glslang 空指针
+        //   的活跃渲染器，12-02 第四连装机日志 Task120 行实锚；用户 zink 在
+        //   实例键里睡觉）。ame_effective_renderer 无 vid 形参（纯解析器），
+        //   故按 AME_VERSION_ROOT（Task481）同款 setenv 发布模式发新命名
+        //   空间键 AME_LAUNCH_VID，不碰既有 env；非启动路径不发布 = 解析器
+        //   存量行为零变化。
+        //   ★Task494 P2-3：AME_LAUNCH_VID 已于本函数早期（init_loadMobileGluesConfig
+        //   调用点之前、JIT 链之后）按同条件首发 —— 此处原位保留 = 幂等重
+        //   发布（Task486 发布点/日志语义不变，task486 selfcheck A1 锚保形）；
+        //   两处注释互指，重复 setenv 同值无副作用。
+        NSString *ame486_vid = [launchTarget[@"id"] isKindOfClass:NSString.class]
+            ? launchTarget[@"id"] : nil;
+        if (ame486_vid.length > 0) {
+            setenv("AME_LAUNCH_VID", ame486_vid.UTF8String, 1);
+        }
+        // ★Task486（zink 键归一 · 下半）：profileRenderer 镜像补读——喂
+        //   Task256 显式性判定 + Task120 日志口径（与解析器内补读同源同条
+        //   件）。实例键显式值 = 版本页显式用户选择，Task256「显式选择永远
+        //   优先」纪律同等适用（其崩案根因是 MobileGL glslang 不认 ftransform，
+        //   zink = Mesa over MoltenVK 无此缺陷，≤1.16 不受让位判定误伤）。
+        if (ame486_vid.length > 0
+            && !([profileRenderer isKindOfClass:NSString.class] && profileRenderer.length > 0
+                 && ![profileRenderer isEqualToString:@"auto"])) {
+            id ame486_entry = PLProfiles.current.profiles[ame486_vid];
+            NSString *ame486_candidate = nil;
+            if ([ame486_entry isKindOfClass:[NSDictionary class]]
+                && [ame486_entry[@"renderer"] isKindOfClass:NSString.class]) {
+                ame486_candidate = ame486_entry[@"renderer"];
+            }
+            if (ame486_candidate.length > 0 && ![ame486_candidate isEqualToString:@"auto"]) {
+                profileRenderer = ame486_candidate;
+            }
+        }
         // Task 113 -> Task 120 -> Task 131（形态变迁，详注见 LauncherPreferences.m）：
         // MobileGL 家族（Vulkan / GLES / Mithril 三后端）的设置入口现为渲染器
         // 悬浮菜单里的三个条目（上游形态，Task131 恢复）；Task120 的独立
@@ -3573,6 +4366,13 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         //     缺失守卫同款回落），由 ame217 版本感知候选链接管；
         //   · 经典键（libmobileglues.dylib 等）不经本块（isRendererPluginId
         //     只认插件 renderer 目录内登记 id）——经典选择路径零触碰。
+        //   ★Task494 P1-4：ame429_dylib 是下方裸块局部量，libname 推导点
+        //     （下方 opengl.libname 推导）不可直接见 → 随行变量已在 launchJVM
+        //     函数体层级声明（★Task494-r1 提升：if(NSDictionary) 插件块与
+        //     if(glLibName) 推导块为兄弟作用域，CI 实锚 run 47830418108）：
+        //     插件登记成功 = resolvedDylibPath（绝对路径），回退/服务缺席 =
+        //     nil；本调用栈存活无跨会话残留面。消费点见下方 libname 推导处
+        //     插件分支。
         {
             id<Ame429RendererServiceShadow> ame429_svc =
                 (id<Ame429RendererServiceShadow>)NSClassFromString(@"PLRendererPluginService");
@@ -3590,9 +4390,16 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                     NSString *ame429_wlRoot = ame429_rendererPluginsRoot();
                     NSString *ame429_wlFrameworks = [NSBundle.mainBundle.bundlePath
                         stringByAppendingPathComponent:@"Frameworks"];
+                    // ★Task493（重制版报告 P2-14）：hasPrefix 补路径分隔符边界——
+                    // 兄弟目录 plugins/renderer-evil/ 不再过闸（防漂移收口）
+                    BOOL (^ame493_inDir)(NSString *, NSString *) = ^BOOL(NSString *ame493_p, NSString *ame493_d) {
+                        if (ame493_d.length == 0 || ame493_p.length <= ame493_d.length) return NO;
+                        if (![ame493_p hasPrefix:ame493_d]) return NO;
+                        return [ame493_p characterAtIndex:ame493_d.length] == '/';
+                    };
                     BOOL ame429_inWhitelist =
-                        (ame429_wlRoot.length > 0 && [ame429_dylib hasPrefix:ame429_wlRoot]) ||
-                        [ame429_dylib hasPrefix:ame429_wlFrameworks];
+                        ame493_inDir(ame429_dylib, ame429_wlRoot) ||
+                        ame493_inDir(ame429_dylib, ame429_wlFrameworks);
                     ame429_usable = ame429_inWhitelist;
                     if (!ame429_inWhitelist) {
                         NSLog(@"[Ame429] renderer plugin dylib OUTSIDE whitelist: %@ (root=%@) -- falling back to auto",
@@ -3623,7 +4430,53 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                     // 内置演示档绑定 libmobileglues.dylib 时逐位同经典
                     // MobileGlues 会话（5.1.0 已验证用户路径，零新运行时面）。
                     ame429_rendererPluginLibDir = ame429_entry.packageDir;
+                    // ★Task494 P1-4：绝对路径随行（下方 libname 推导点消费）
+                    ame494_pluginDylibAbs = ame429_dylib;
                     renderer = ame429_dylib.lastPathComponent;
+                    // ★Task495-A：发射前自探 + 依赖预载（retag 补跑 + 双 endpoint
+                    //   dlopen 取证，句柄常驻）。失败 = 本会话回落内置 Mesa25 osm 档
+                    //   （RENDERER_NAME_VK_ZINK=libOSMesa.8.dylib，随包恒在、装机
+                    //   实证可加载）继续启动，绝不 abort——htus71C 行 811
+                    //   "GL.create → UnsatisfiedLinkError(error=null) → JVM abort"
+                    //   的会话级根治；用户已选插件偏好不丢（仅本会话改道，
+                    //   Task493 P0-1 egl_bridge 回落判例的启动器侧前置版）。
+                    //   成功 = 预载句柄常驻，LWJGL dlopen 按 inode 去重直返缓存
+                    //   句柄（ZinkStrideFix 的 libOSMesa 重绑在 hooked_dlopen
+                    //   needsZinkRebind 路径照常触发）。
+                    {
+                        NSString *ame495_probeError = nil;
+                        // ★Task507：看门狗包装（35s 超时 = 视同失败，走同一回落链）
+                        if (!ame495_preflightWithWatchdog(ame429_entry.packageDir, ame429_dylib, &ame495_probeError)) {
+                            NSLog(@"[Task495-A] plugin session preflight FAILED (%@) -- diverting to builtin Mesa25 osm profile (renderer=%@); session continues, never abort (Task493 P0-1 launcher-side precedent)", ame495_probeError, @ RENDERER_NAME_VK_ZINK);
+                            renderer = @ RENDERER_NAME_VK_ZINK;
+                            ame429_rendererPluginLibDir = nil;
+                            ame494_pluginDylibAbs = nil; // ★Task495-A：回退即随行置空（P1-4 消费点自动跳过）
+                            unsetenv("AME429_RENDERER_PLUGIN");
+                            unsetenv("AME429_RENDERER_PLUGIN_DIR");
+                            unsetenv("AME429_RENDERER_DRIVER_CONFIG");
+                            // ★Task511：toast 携带预检原因 + 判决出站遥测
+                            //   （后端 blamedRenderer 长期全空 = 预检失败零可见性缺口；
+                            //   Dec 12 zink26「加载失败」复诉无档案可查的根修）。
+                            NSString *ame511_body = localize(@"ame495.plugin.fallback.body",
+                                @"The renderer plugin failed to load; this launch fell back to the built-in Mesa (Zink) renderer. Your plugin choice is kept -- try re-installing the plugin or updating the launcher.");
+                            if (ame495_probeError.length > 0) {
+                                ame511_body = [NSString stringWithFormat:@"%@ (%@)", ame511_body, ame495_probeError];
+                            }
+                            [NMToast showMessage:ame511_body];
+                            [AmeTelemetry ame503_postCrashAnalysisKind:@"ame511_preflight" analysis:@{
+                                @"source": @"ame511_preflight",
+                                @"category": @"renderer_plugin_preflight_fail",
+                                @"headline": [NSString stringWithFormat:@"renderer plugin preflight FAILED: %@ (%@)",
+                                             ame429_entry.pluginId ?: @"?", ame429_dylib.lastPathComponent ?: @"?"],
+                                @"details": @[[NSString stringWithFormat:@"reason=%@", ame495_probeError ?: @"(nil)"],
+                                              [NSString stringWithFormat:@"plugin=%@ dylib=%@", ame429_entry.pluginId ?: @"?", ame429_dylib ?: @"?"],
+                                              @"session diverted to builtin Mesa25 osm (preference kept)"],
+                                @"fix": @"reinstall the plugin or retry after 10 min (parse-hang verdict decays); see latestlog [Task495-A]/[Task507]/[Task510] anchors",
+                            }];
+                        } else {
+                            NSLog(@"[Task495-A] plugin session preflight OK (deps preloaded + handle kept; LWJGL dlopen will dedupe by inode)");
+                        }
+                    }
                 } else {
                     NSLog(@"[Ame429] renderer plugin '%@' unavailable (entry=%@ enabled=%d dylib=%@) -- falling back to auto (Task138-style guard)",
                           renderer,
@@ -3632,6 +4485,7 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                           ame429_dylib ?: @"<nil>");
                     renderer = @"auto";
                     ame429_rendererPluginLibDir = nil;
+                    ame494_pluginDylibAbs = nil; // ★Task494 P1-4：回退即随行置空
                     unsetenv("AME429_RENDERER_PLUGIN");
                     unsetenv("AME429_RENDERER_PLUGIN_DIR");
                     unsetenv("AME429_RENDERER_DRIVER_CONFIG");
@@ -3639,6 +4493,7 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
             } else if (!ame429_svc) {
                 // 软链服务缺席：静态置 nil 防上一次会话残留（防御守卫）
                 ame429_rendererPluginLibDir = nil;
+                ame494_pluginDylibAbs = nil; // ★Task494 P1-4：同款防御（本调用内恒 nil，防重排漂移）
             }
         }
         // Metal 渲染器（libmetallum.dylib，Task201 随上游同步移植）：图形后端由
@@ -3766,6 +4621,32 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
             const char *backend = [renderer isEqualToString:@ RENDERER_NAME_MOBILEGL_GLES]
                 ? "DirectGLES"
                 : ((getPrefInt(@"mobileglues.mobilegl_backend") == 2) ? "DirectGLES" : "DirectVulkan");
+            // Task485：glslang 崩溃守卫求值（证据/marker 梯见 ame485_glslangGuardStage
+            // 函数头注释）。stage2 起 DirectVulkan 档强制降档 DirectGLES：
+            // Espryt(ANGLE) GL->GLES 路线结构性绕开 glslang->SPIRV->Vulkan 全链，
+            // 下方既有 Task156 drawelements multidraw 守卫随档自动在场；
+            // 用户显式 mobileglues.mobilegl_backend=2 与守卫同向，先解析不冲突。
+            NSString *ame485_evidence = nil;
+            // ★Task487：当前会话实际装载的 MobileGL dylib 代归属（插件①优先 /
+            // vendored ②回退，与 egl_bridge dlopen 同源），供守卫 generation reset
+            // 与 marker 归属携带；修复代（convertSwizzle 空判补丁）装上后旧代
+            // marker/证据整体复位，stage 梯从零重评，用户诉求的 MobileGlues 全
+            // 功能档（DirectVulkan）不再被旧代 stage 残留压档。
+            NSString *ame487_dylibSha = ame487_activeMobileGlDylibShaPrefix(renderer);
+            NSInteger ame485_stage = ame485_glslangGuardStage(&ame485_evidence, ame487_dylibSha);
+            if (ame485_stage >= 2 && strcmp(backend, "DirectVulkan") == 0) {
+                backend = "DirectGLES";
+                if (ame485_stage >= 3) {
+                    NSLog(@"[JavaLauncher] Task485: glslang crash persisted on DirectGLES tier (stage 3) -- guard exhausted, staying on DirectGLES; switch renderer to Metal (Metallum) or update libMobileGL.dylib (Witch GIT@8df5508); delete .ame485_glslang_guard.plist to reset; evidence=%@",
+                          ame485_evidence);
+                } else {
+                    NSLog(@"[JavaLauncher] Task485: glslang crash recurred under async=off -- backend tier forced DirectGLES (stage 2; Espryt GL->GLES route bypasses glslang->SPIRV->Vulkan; evidence=%@)",
+                          ame485_evidence);
+                }
+            } else if (ame485_stage == 1) {
+                NSLog(@"[JavaLauncher] Task485: glslang crash guard stage 1 active (async shader compile forced OFF below; evidence=%@)",
+                      ame485_evidence);
+            }
             setenv("MOBILEGL_BACKEND_TYPE", backend, 1);
             const char *pojavHome = getenv("POJAV_HOME");
             if (pojavHome && *pojavHome) {
@@ -3815,6 +4696,14 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                 // 重叠编译（对齐 Witch 姿态）；仅字符串 "0" 显式关。
                 NSString *ame468_async = ame468_pref_string(@"mobilegl.async_shader_compile");
                 BOOL ame468_asyncOn = !(ame468_async && [ame468_async isEqualToString:@"0"]);
+                // Task485：stage>=1 且用户未显式设偏好 -> 异步编译强制 OFF
+                //（三连崩溃全在 asio 编译工作线程；翻译回主线程，线程本地
+                // glslang 状态竞态即被结构性排除）。显式偏好恒胜出。
+                if (ame485_stage >= 1 && !(ame468_async && [ame468_async length] > 0)) {
+                    ame468_asyncOn = NO;
+                    NSLog(@"[JavaLauncher] Task485: mobilegl.async_shader_compile unset -> forced OFF by glslang crash guard (stage %ld, evidence=%@)",
+                          (long)ame485_stage, ame485_evidence);
+                }
                 setenv("MOBILEGL_ASYNC_SHADER_COMPILE", ame468_asyncOn ? "1" : "0", 1);
                 // 着色器缓存：无默认（引擎原生行为），仅用户显式偏好时透传。
                 NSString *ame468_cache = ame468_pref_string(@"mobilegl.shader_cache");
@@ -3910,9 +4799,19 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                     }
                 }
             }
+            // Task485：守卫决策落盘（幂等：stage+file+代归属均同零写；仅 MobileGL 会话记录）
+            ame485_glslangGuardCommit(ame485_stage, ame485_evidence, ame487_dylibSha);
             NSLog(@"[JavaLauncher] MobileGL renderer active: backend=%s", backend);
         } else {
             // 切换渲染器后清掉，避免残留影响后续启动
+            // ★Task494 P2-5：本清理块自清单末尾移除 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS
+            //   的无条件 unsetenv —— MVK 旋钮属 MoltenVK 底座全局（zink26/
+            //   Mithril/MobileGL-DirectVulkan 同底座会话都消费），渲染器切到
+            //   zink/Mithril 时连带清掉 = 防黑屏旋钮丢失（线上 zink26 崩溃
+            //   疑点之一）。init_loadDefaultEnv 每轮按偏好
+            //   moltenvk.use_metal_argument_buffers 重设（Task468 块），无需在
+            //   渲染器切换块清除；MobileGL 自有旋钮管理（本清单 MOBILEGL_*
+            //   家族）不变。
             unsetenv("MOBILEGL_BACKEND_TYPE");
             unsetenv("MOBILEGL_LOG_FILE_PATH");
             unsetenv("MOBILEGL_ESPRYT_MULTIDRAW_MODE");
@@ -3934,7 +4833,8 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
             unsetenv("MOBILEGL_LARGE_BUFFER_ADOPT_MB");
             unsetenv("MOBILEGL_ANGLE_BACKEND");
             unsetenv("MOBILEGL_MAGMA_R11G11B10F_FALLBACK");
-            unsetenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS");
+            // ★Task494 P2-5：MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS 不再在此清除
+            //   （原无条件 unsetenv 行删除；理由见本块头注释）
         }
 
         // Mithril 渲染器（libmithril.dylib）自带 EGL + GL 3.3 Core（Vulkan backend），
@@ -3981,22 +4881,20 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         NSLog(@"[JavaLauncher] GRAPHICS_API is set to %@\n", graphicsApi);
 
         // Setup gameDir
-        // ★Task484（Task473 隔离切换退役）：FML 12 game locator 硬要求 gameDir
-        //   直接包含 versions/（x9rnO7v 定谳：隔离形态 gameDir=versions/<vid>
-        //   触发 versions/versions 嵌套 → game locator failed → exit(1)）。
-        //   启动 gameDir 恒为单一真实根（POJAV_HOME/minecraft）；版本级
-        //   自定义路径分支保留（用户显式配置），隔离切换分支退役。
+        // ★Task484 扁平单根基线 + ★Task499 影子根叠加（隔离消费链复活）：
+        //   基线 = 单一真实根（POJAV_HOME/minecraft，实例自定义路径分支保留）；
+        //   隔离激活（版本三态或全局档 general.versionIsolation 默认 YES）时
+        //   gameDirForProfile 已直接返回影子根 <root>/.prisma_isolated/<vid>/
+        //   （versions/libraries/assets 符号链接桥 = gameDir 直接含 versions/，
+        //   FML 12 game locator 口径满足，Task483 x9rnO7v "versions/versions
+        //   嵌套 → game locator failed" 死穴结构性消除；mods/saves/config 指向
+        //   versions/<vid>/<item> = 版本夹即 .minecraft——Task371 模组页扫描根
+        //   与本 gameDir 天然同源，版本目录 jar 不再搁浅，"模组明明有启动不见"
+        //   收口）。种子/建链/env 对齐见下方 Task499 块。
         {
             NSString *ame473_dir = [ZL2GamePath gameDirForProfile:nil];
             if (ame473_dir.length > 0) {
                 gameDir = ame473_dir;
-                NSString *ame473_sel = PLProfiles.current.selectedProfileName ?: @"";
-                id ame473_cand = PLProfiles.current.profiles[ame473_sel];
-                NSDictionary *ame473_prof = [ame473_cand isKindOfClass:[NSDictionary class]]
-                    ? ame473_cand : @{};
-                NSString *ame473_vid = [ame473_prof[@"lastVersionId"] isKindOfClass:[NSString class]]
-                    ? ame473_prof[@"lastVersionId"] : @"";
-                NSLog(@"[JavaLauncher] Task484: gameDir = %@ (flat-single-root vid=%@)", gameDir, ame473_vid);
             }
         }
 
@@ -4011,6 +4909,40 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
             gameDir = ame287_configureForgeUriSafeRoot(ame287_vid, gameDir);
         }
 
+        // ★Task499：隔离影子根落地（播种 → 建链 → env 对齐 → 日志锚）。置于
+        //   Task287 别名块之后（历史别名 env 复原先行，互不覆盖）、Task481
+        //   定位根发布之前（ame481 对影子根 gameDir 扫 versions/ 符号链接 →
+        //   命中真实根，AME_VERSION_ROOT 恒真实数据根）。env POJAV_GAME_DIR
+        //   同步影子根：Tools.java DIR_GAME_NEW 静态捕获于 JVM 类初始化（晚于
+        //   本 setenv），Ame353 对齐点语义延续——env 与 cwd/user.dir/gameDir
+        //   恒同源（Task428 判例 N+27 口径）；影子根内 versions/libraries/
+        //   assets 均为桥接链接，Java 侧 DIR_HOME_VERSION/ASSETS_PATH 全通。
+        {
+            NSString *ame499_vid = [launchTarget isKindOfClass:[NSDictionary class]]
+                ? launchTarget[@"id"] : @"";
+            if ([ZL2GamePath ame499_isolationActiveForVersion:ame499_vid]) {
+                NSString *ame499_root = [ZL2GamePath gameHome];
+                // ★Task506：播种统一经串行种子队列阻塞收口——UI 路径
+                //   gameDirForProfile 已把播种异步入队（clonefile 失败时的
+                //   copyItemAtPath 深拷贝绝不落主线程，mclo.gs/eIVBKcO 判例
+                //   「点模组页冻结 ~1min」根修）；启动线程在此 dispatch_sync
+                //   排空队列 = 游戏启动前 payload 必齐，且与后台播种互斥零竞态。
+                [ZL2GamePath ame499_seedNowBlockingForVersion:ame499_vid root:ame499_root];
+                NSString *ame499_shadow = [ZL2GamePath ame499_prepareIsolatedShadowForVersion:ame499_vid
+                                                                                          root:ame499_root];
+                if (ame499_shadow.length > 0) {
+                    gameDir = ame499_shadow;
+                    setenv("POJAV_GAME_DIR", ame499_shadow.UTF8String, 1);
+                    NSLog(@"[JavaLauncher] Task499: gameDir = %@ (isolated-shadow vid=%@ root=%@)",
+                          gameDir, ame499_vid, ame499_root);
+                }
+            }
+            if (![ZL2GamePath ame499_isShadowPath:gameDir]) {
+                NSLog(@"[JavaLauncher] Task484: gameDir = %@ (flat-single-root vid=%@)",
+                      gameDir, ame499_vid);
+            }
+        }
+
         // ★ Task481（Jfn4dbP 装机 latestlog 17:31:49.562 exit(1) 实锚根修）：
         //   定位根发布 JVM——Task479 integrity 侧 Ame428LocateVersionRoot 命中
         //   实例根（instances/default）后只回填 integrity 内部指针，env
@@ -4023,8 +4955,13 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         //   （Tools.java ame480_versionMetaCandidates ⓪ 置顶直读）。不写
         //   POJAV_GAME_DIR——Task288 判例：全局 env 禁毒化，避免毒化
         //   ModService 等以 env 为共享根基准的解析。定位未命中（nil）env 不设，
-        //   Java 按既有候选回落，零回归。发布日志行 = 本轮装机验证锚点
-        //   （须紧跟 Task479 relocated 行之后出现）。
+        //   Java 按既有候选回落，零回归。发布日志行 = 本轮装机验证锚点。
+        //   ★Task494 P2-10 注释纠偏：Task481 原注释宣称“发布行必须紧跟
+        //   Task479 relocated 行”，与实锚不符 —— relocated 日志由
+        //   ame481_locateVersionRootForHint 内部发射（PLGameIntegrityService.m
+        //   :340，Ame428LocateVersionRoot 命中分支的 NSLog），时序恒为
+        //   relocated 先、published 后（本块 setenv 后的 NSLog），两行是
+        //   先后序非邻接绑定，代码不动仅纠注释。
         {
             NSString *ame481_vid = [launchTarget isKindOfClass:[NSDictionary class]]
                 ? launchTarget[@"id"] : @"";
@@ -4779,6 +5716,24 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                 }
             }
         }
+        // ★Task494 P1-4：AME429 渲染器插件会话 → opengl.libname 直取插件 dylib
+        //   绝对路径（Task146 判例的插件版）。病历：插件会话 java.library.path
+        //   恒指 App Frameworks，裸名 opengl.libname 的 dlopen 可能命中
+        //   Frameworks 副本而非预载的插件目录副本 → dyld 路径去重失效，
+        //   GL.createCapabilities 的函数指针落在无上下文实例（Task146 病历
+        //   的插件变体）。绝对路径使 LWJGL dlopen 与预载指向同一物理文件
+        //   （dyld 规范路径去重 → 同一实例），函数解析必然落在插件自身实现
+        //   上。ame429_dylib 为插件块局部量、本作用域不可见，已经
+        //   ame494_pluginDylibAbs 随行传递（声明/赋值/置空三处见插件块）。
+        //   内置渲染器链（Task156 shim → Task146 abs → 裸名）原序原样不动：
+        //   插件会话 glLibName = AMETHYST_RENDERER = 插件 dylib 文件名 ≠
+        //   libmithril.dylib，两链天然互斥；本分支置链后仅作终值兑底
+        //   （防未来出现与内置同名的插件包时裸名/垫片链抢先命中错误实例）。
+        if (ame494_pluginDylibAbs.length > 0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:ame494_pluginDylibAbs]) {
+            openglLibPush = ame494_pluginDylibAbs;
+            NSLog(@"[Task494] P1-4: plugin session opengl.libname -> absolute %@", ame494_pluginDylibAbs);
+        }
         PUSH_MARGV_FORMAT(@"-Dorg.lwjgl.opengl.libname=%s", openglLibPush.UTF8String);
 
         // 关键修复（参照 FCL，阶段4：26.2 图形 API 切换无效）：
@@ -4810,6 +5765,17 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         // 会对 libname 加 "lib" 前缀和 ".dylib" 后缀，得到 "libspirv-cross-c-shared.0.dylib"，
         // 从 library.path（Frameworks）找到该文件。
         PUSH_MARGV_LITERAL("-Dorg.lwjgl.spvc.libname=spirv-cross-c-shared.0");
+
+        // ★Task506：SPIRV-Tools 绑定库名固定（MC 26.4 renderpearl
+        // PipelineValidator.validateSPIRV 必经）。LWJGL SPV 类的配置键为
+        // org.lwjgl.shaderc.spirv_tools.libname；不设时默认同样解析到
+        // "shaderc"，这里显式钉死 = 对未来 LWJGL 默认漂移免疫。SPIRV-Tools
+        // C API（spvContextCreate/spvValidateBinary/spvSoftwareVersionString
+        // 等 55 符号）自 Task506 起由 from-source libshaderc_impl.dylib
+        // 内嵌实现（Natives/spirv_tools_impl.c，轻量结构校验器），经
+        // libshaderc.dylib shim re-export 透出；mclo.gs/eIVBKcO 判例
+        // "A required function is missing: spvSoftwareVersionString" 结构性闭合。
+        PUSH_MARGV_LITERAL("-Dorg.lwjgl.shaderc.spirv_tools.libname=shaderc");
     }
 
       // 添加authlib-injector参数以支持第三方认证账户的皮肤显示
@@ -4918,6 +5884,24 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         NSLog(@"[JavaLauncher] Task263: showdown agent enabled (ame.showdown.home=%@)", gameDir);
     } else {
         NSLog(@"[JavaLauncher] Task263: showdown_agent.jar not found in libs, path fix unavailable (Cobblemon modpacks may hang at showdown init)");
+    }
+
+    // ★Task500-A（PW2Cduc 病历）：Iris/renderpearl GpuTexture glId 桥 agent。
+    //   NeoForge 26.3 整合包 Initializing game 崩溃：Iris mixin
+    //   texture.MixinAbstractTexture 注入的 AbstractTexture.getTexture 钩子
+    //   调用 GpuTexture.iris$getGlId()，而该方法本应由 Iris 自己的 GpuTexture
+    //   mixin 注入（本环境该 mixin 链断裂缺席）→ NoSuchMethodError。
+    //   premain transformer 在 GpuTexture 首次 define 前补 public int
+    //   iris$getGlId()（反射查 GL id，缺失回落 0，绝不抛），Iris 的调用点
+    //   恒可解析；mod jar 与游戏 jar 磁盘零改动。非 26.x 会话该类永不加载
+    //   = 零匹配 no-op（Task251 patchsvc 无条件注入先例同款）。jar 随 libs/
+    //   进 -cp（Task341/465 判例：织入代码引用 agent 类必须 jar 在 -cp）。
+    if ([[NSFileManager defaultManager] fileExistsAtPath:
+            [librariesPath stringByAppendingPathComponent:@"irisbridge_agent.jar"]]) {
+        PUSH_MARGV_FORMAT(@"-javaagent:%@/irisbridge_agent.jar", librariesPath);
+        NSLog(@"[JavaLauncher] Task500-A: irisbridge agent enabled (GpuTexture glId bridge armed)");
+    } else {
+        NSLog(@"[JavaLauncher] Task500-A: irisbridge_agent.jar not found in libs, Iris GpuTexture bridge unavailable (Iris shader modpacks may crash at Initializing game)");
     }
 
     // ★Task429（§11.2 刀口②）：插件 -javaagent 注入（"顺便修改"主通道）。
