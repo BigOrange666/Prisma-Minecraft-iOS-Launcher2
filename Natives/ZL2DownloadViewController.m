@@ -248,7 +248,10 @@ static UIImage *ZL2DownloadSystemImage(NSString *name, NSString *fallback) {
     UILayoutGuide *railLG = _railScroll.contentLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [_railScroll.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [_railScroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        // ★Task513-r4：横屏灵动岛/刘海位于侧边垂直居中——左轨改挂 safe.leading、
+        //   内容区改挂 safe.trailing（旧约束贴 view 物理边缘会把分类栏压进左侧
+        //   灵动岛 / 内容贴进右侧灵动岛），随朝向自动内缩，设置页同款让位。
+        [_railScroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [_railScroll.widthAnchor constraintEqualToConstant:76],
         [_railScroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
@@ -260,7 +263,7 @@ static UIImage *ZL2DownloadSystemImage(NSString *name, NSString *fallback) {
 
         [_contentContainer.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_contentContainer.leadingAnchor constraintEqualToAnchor:_railScroll.trailingAnchor],
-        [_contentContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_contentContainer.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [_contentContainer.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
 }

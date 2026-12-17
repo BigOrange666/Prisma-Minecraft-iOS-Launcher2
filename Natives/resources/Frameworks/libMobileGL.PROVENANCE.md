@@ -513,5 +513,12 @@
 
 **MobileGL 本体零动轮**（vendored dylib 分毫不动；本轮为 dev 整合批次）。
 
-- 变更：整合包导入修复（包内启动描述解析 / 稳定版本 ID 落盘 / 失败中止；资源补齐限时与 dlopen 锚点；整合包 profile 统一主根与库门重试）；dyld 库校验旁路开关移至「设置-启动器-调试」（默认绕过校验，开启后禁用旁路，恢复 dyld 库校验）；CI 构建检出补足提交历史（fetch-depth: 50 供 BuildTag 锚点门读取）。
+- 变更：整合包导入修复（包内启动描述解析 / 稳定版本 ID 落盘 / 失败中止；资源补齐限时与 dlopen 锚点；整合包 profile 统一主根与库门重试）；dyld 库校验旁路开关移至「设置-启动器-调试」独立分组（默认绕过校验，开启后禁用旁路，恢复 dyld 库校验）；r4：主页/下载页横向布局改挂 safeAreaLayoutGuide，避让横屏侧边灵动岛/刘海。
 - 门禁：BuildTag 重锚 Task513 · 2026-12-17；task513_anchor_sweep 45 文件四形态 residual-zero；旧代门禁靶值随代顺延。
+## Task514 · 2026-12-17
+
+**MobileGL 本体零动轮**（vendored dylib 分毫不动；本轮为横屏灵动岛安全区修复）。
+
+- 判例：用户实机横屏三图——设置页菜单可见让位，但主页右侧栏（主 CTA/插件钮）与下载页左侧分类轨仍贴物理边缘，压进横屏侧边灵动岛/刘海区域。
+- 变更：ZL2HomeViewController 双栏横向约束（左右停靠两支线）改挂 view.safeAreaLayoutGuide leading/trailing；ZL2DownloadViewController 左轨 leading 与内容区 trailing 改挂 safe 边缘。约束随朝向自动内缩，portrait 刘海顶区与既有布局零回归。
+- 门禁：BuildTag 重锚 Task514 · 2026-12-17；task514_anchor_sweep 45 文件四形态 residual-zero；旧代门禁靶值随代顺延。

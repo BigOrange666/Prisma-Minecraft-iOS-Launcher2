@@ -144,15 +144,15 @@ def gate_c(modsvc):
 
 def gate_d(tag, prov, battery):
     ok = True
-    ok &= check("D1 BuildTag = Task513 · 2026-12-17（Task505 全形残留清零）",
-                'ame415_buildTag = @"Task513 · 2026-12-17"' in tag
+    ok &= check("D1 BuildTag = Task514 · 2026-12-17（Task505 全形残留清零）",
+                'ame415_buildTag = @"Task514 · 2026-12-17"' in tag
                 and "Task505 · 2026-12-09" not in tag)
     import re as _re
     ok &= check("D2 电池登记：task506 + task506_self 双门入 task432_gate_battery",
                 _re.search(r"run_py\s+task506\s+scripts/task506_selfcheck\.py", battery)
                 and _re.search(r"run_py\s+task506_self\s+scripts/task506_selfcheck\.py\s+--selftest", battery))
     ok &= check("D3 PROVENANCE Task506 条目（SPIRV-Tools 内嵌 + 零动轮留档）",
-                "## Task513 · 2026-12-17" in prov and "spirv_tools_impl" in prov)
+                "## Task514 · 2026-12-17" in prov and "spirv_tools_impl" in prov)
     return ok
 
 

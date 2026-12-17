@@ -19,7 +19,7 @@
   F 分步锚补全（step② done / step③ sibling enumeration / step③ done / step④ done）
   G Task507 保形（semaphore + walltime 35s + WATCHDOG timeout (35s) +
     preflight watchdog timeout 出参 + 调用点看门狗包装 + step②/④ begin 锚）
-  H 代际（BuildTag Task513 · 2026-12-17 + 电池登记 task508 双 runner +
+  H 代际（BuildTag Task514 · 2026-12-17 + 电池登记 task508 双 runner +
     PROVENANCE Task508 条目）
 """
 import sys
@@ -122,14 +122,14 @@ def gate_g(jl):
 
 def gate_h(tag, bat, prov):
     ok = True
-    ok &= check("H1 BuildTag = Task513 · 2026-12-17（Task510 全形残留清零）",
-                'ame415_buildTag = @"Task513 · 2026-12-17"' in tag
+    ok &= check("H1 BuildTag = Task514 · 2026-12-17（Task510 全形残留清零）",
+                'ame415_buildTag = @"Task514 · 2026-12-17"' in tag
                 and "Task507 · 2026-12-10" not in tag)
     ok &= check("H2 电池登记 task508 双 runner",
                 "run_py task508     scripts/task508_selfcheck.py" in bat
                 and "run_py task508_self scripts/task508_selfcheck.py --selftest" in bat)
     ok &= check("H3 PROVENANCE Task508 条目（指纹延续 + 判例关键词）",
-                "## Task513 · 2026-12-17" in prov and "判决缓存" in prov)
+                "## Task514 · 2026-12-17" in prov and "判决缓存" in prov)
     return ok
 
 def main():
@@ -147,7 +147,7 @@ def main():
     ok &= gate_f(jl)
     ok &= gate_g(jl)
     ok &= gate_h(tag, bat, prov)
-    print(("ALL GREEN" if ok else "RED") + f"（本 selfcheck 源 = Task513 · 2026-12-17）")
+    print(("ALL GREEN" if ok else "RED") + f"（本 selfcheck 源 = Task514 · 2026-12-17）")
     return 0 if ok else 1
 
 def selftest():

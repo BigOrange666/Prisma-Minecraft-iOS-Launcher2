@@ -2288,18 +2288,22 @@ static const CGFloat ame477_VersionCardHeight = 68;    // v1.0 版本选择卡�
     if (self.ame_menuOnRight) {
         // [内容区][菜单] —— 菜单贴右（★ Task392：卡边离屏 8pt——「其边框距离屏幕
         //   边缘的空隙也要和屏幕一致」：与上下安全区 8pt 同值，四边统一）
+        // ★Task513-r4：横向改挂 safe.leading/trailing——横屏灵动岛/刘海位于侧边
+        //   垂直居中（safe inset 44~62pt），旧约束贴 view 物理边缘会把右侧栏
+        //   按钮/插件钮送进灵动岛；safe 锚点让整列随朝向自动内缩。
         [constraints addObjectsFromArray:@[
-            [menu.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
-            [content.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+            [menu.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+            [content.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
             [content.trailingAnchor constraintEqualToAnchor:menu.leadingAnchor constant:-8],
         ]];
     } else {
         // [菜单][内容区] —— 菜单贴左（★ Task392：同上，四边统一 8pt；★Task404
         //   恢复原左停靠支线，缝 8pt 与右支镜像）
+        // ★Task513-r4：同上，横向改挂 safe 边缘（左停靠遇左侧灵动岛不再压住）。
         [constraints addObjectsFromArray:@[
-            [menu.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8],
+            [menu.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
             [content.leadingAnchor constraintEqualToAnchor:menu.trailingAnchor constant:8],
-            [content.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+            [content.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         ]];
     }
 
